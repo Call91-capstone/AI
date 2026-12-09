@@ -6,6 +6,7 @@
 ```
 AI/
 ├── api.py         # FastAPI 서버 (포트 8000)
+├── config.py      # .env 읽기
 ├── pipeline.py    # STT·LLM·TTS·호출 통합 (모델 1회 로드, 입력·응답 공용)
 ├── stt/           # 음성 → 텍스트 (faster-whisper) + denoise.py 잡음 제거
 ├── tts/           # 텍스트 → 음성 (MeloTTS 한국어)
@@ -40,7 +41,7 @@ pip install -r requirements.txt
 uvicorn api:app --host 0.0.0.0 --port 8000
 ```
 
-H100 — `.env.example`을 `.env`로 복사 후 `STT_BACKEND=whisper`, `TTS_BACKEND=melo`, `LLM_BASE_URL` 설정, `pip install -r requirements-gpu.txt`.
+H100 — `.env.example`을 `.env`로 복사 후 `STT_BACKEND=whisper`, `TTS_BACKEND=melo`, `LLM_BASE_URL`·`LLM_MODEL`·`LLM_API_KEY` 설정(서버 시작 시 자동으로 읽음), `pip install -r requirements-gpu.txt`.
 
 ## API 요약
 

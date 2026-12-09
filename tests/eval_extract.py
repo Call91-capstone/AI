@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from config import load_env  # noqa: E402
 from llm.extract import extract  # noqa: E402
 
 NOW = datetime(2026, 11, 9, 19, 25, tzinfo=timezone(timedelta(hours=9)))
@@ -129,7 +130,9 @@ def main():
     ap.add_argument("--holdout", action="store_true",
                     help="검증용 대본(규칙 수정에 쓰지 않은 것)으로 측정")
     args = ap.parse_args()
-    if not args.llm:
+    if args.llm:
+        load_env()
+    else:
         os.environ.pop("LLM_BASE_URL", None)
     data = HOLDOUT if args.holdout else DATA
     md = report(*evaluate(use_llm=args.llm, cases=load_cases(data)), show_fails=args.fails)

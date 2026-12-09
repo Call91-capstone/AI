@@ -415,5 +415,7 @@ def extract(text: str, base: Optional[Patient] = None, use_llm: bool = True,
 
 if __name__ == "__main__":
     import sys
+    from config import load_env
+    load_env()
     r = extract(" ".join(sys.argv[1:]) or "70대 남자 의식 없고 CPR 5분째, 혈압 구십에 육십, 와파린 복용")
     print(json.dumps(r.to_dict(), ensure_ascii=False, indent=2))

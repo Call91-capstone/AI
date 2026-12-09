@@ -13,9 +13,11 @@ from typing import Any, Optional
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
+from config import load_env
 from pipeline import VoicePipeline
 from schema import CallStatus, Hospital, Patient
 
+load_env()
 pipe = VoicePipeline()
 
 
