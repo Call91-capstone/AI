@@ -13,9 +13,12 @@ from typing import Any, Optional
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
+from config import load_env
+from contract import extract_response, patient_from_script
 from pipeline import VoicePipeline
 from schema import CallStatus, Hospital, Patient
 
+load_env()
 pipe = VoicePipeline()
 
 
@@ -54,6 +57,20 @@ class DirectResult(BaseModel):
     reject_reason: Optional[str] = None
 
 
+class ExtractRequest(BaseModel):
+    transcript: str
+
+
+class CallRequest(BaseModel):
+    callId: int
+    hospitalPhone: str
+    script: dict[str, Any] = {}
+
+
+class CallResponse(BaseModel):
+    text: Optional[str] = None                # None/빈 문자열 = 무응답
+
+
 def _incident(incident_id: str):
     d = pipe.incidents.get(incident_id)
     if d is None:
@@ -64,6 +81,35 @@ def _incident(incident_id: str):
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+# ---------- server(Spring) 형식: Backend README 6절 ----------
+@app.post("/extract")
+def extract_for_server(body: ExtractRequest):
+    return extract_response(pipe.intake_text(body.transcript))
+
+
+@app.post("/call")
+def call_for_server(body: CallRequest):
+    try:
+        pipe.start_call(body.callId, body.hospitalPhone, patient_from_script(body.script))
+    except PermissionError as e:
+        raise HTTPException(400, str(e))
+    return {"callId": body.callId}
+
+
+@app.post("/call/{call_id}/cancel")
+def cancel_for_server(call_id: int):
+    # 모르는 callId(AI 재시작 등)도 200: 취소는 이미 server에서 확정된 일이라 실패로 돌려도 할 일이 없다
+    return {"callId": call_id, "cancelled": pipe.cancel_call(call_id)}
+
+
+@app.post("/call/{call_id}/response")
+def call_response(call_id: int, body: CallResponse):
+    """간호사 응답(시뮬레이션 폰 또는 STT 결과). 결과는 server로 콜백된다."""
+    if call_id not in pipe.calls:
+        raise HTTPException(404, "callId 없음")
+    return pipe.respond_call(call_id, body.text).to_dict()
 
 
 # ---------- 입력: 구급대원 ----------

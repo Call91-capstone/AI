@@ -27,7 +27,7 @@ def _age_sex(p: Patient) -> str:
 
 
 def _headline(p: Patient) -> str:
-    parts = [f"{p.severity or ''} {p.emergency_type or ''} 환자".strip()]
+    parts = [" ".join(x for x in (p.severity, p.emergency_type, "환자") if x)]
     parts.append(_age_sex(p))
     if p.cpr:
         parts.append(f"현재 심폐소생술 {p.cpr_minutes}분째" if p.cpr_minutes else "심폐소생술 중")

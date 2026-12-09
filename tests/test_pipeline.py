@@ -84,6 +84,10 @@ class TestScriptAndClassify(unittest.TestCase):
             r = classify(text, use_llm=False)
             self.assertEqual((r.status, r.reject_reason), (status, reason), text)
 
+    def test_classify_repeated_words_do_not_hang(self):
+        for word in ("네", "네 ", "  가능합니다", "지금 "):   # STT가 같은 말을 반복 출력해도 멈추면 안 됨
+            self.assertNotEqual(classify(word * 300 + "음", use_llm=False).status, "수락")
+
 
 def _hospitals(n):
     return [Hospital(f"H{i:03d}", f"병원{i}", f"sim:{i}", eta_min=5 + i) for i in range(1, n + 1)]
