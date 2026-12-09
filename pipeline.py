@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import threading
 import time
 import urllib.request
@@ -16,33 +17,46 @@ import uuid
 from typing import Optional
 
 from call import Dispatcher, SimulatedChannel
+from contract import callback_body
 from llm.extract import STT_HINTS, ExtractResult, extract
-from schema import CallResult, Hospital, Patient
+from llm.script import CANCEL_OPENING
+from schema import CallResult, CallStatus, Hospital, Patient
 from stt import get_stt
 
 
-def _post_to_server(incident_id: str, result: CallResult) -> None:
-    """server(Spring)로 통화 결과 전달. SERVER_CALLBACK_URL 미설정 시 생략."""
-    url = os.getenv("SERVER_CALLBACK_URL")   # 예: http://localhost:8080/api/incidents/{incident_id}/calls
-    if not url:
-        return
-    body = json.dumps(result.to_dict(), ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url.format(incident_id=incident_id), data=body,
-                                 headers={"Content-Type": "application/json"}, method="POST")
+_outbox: "queue.Queue[dict]" = queue.Queue()
 
-    def send():
-        try:
-            urllib.request.urlopen(req, timeout=5).close()
-        except Exception as e:
-            print(f"[server 통보 실패] {incident_id} {result.hospital_id}: {e}")
 
-    threading.Thread(target=send, daemon=True).start()
+def _sender() -> None:
+    # 스레드 하나가 순서대로 보낸다: 의사 확인 중 → 수락 순서가 뒤집히면 server 상태 전이가 거부된다
+    while True:
+        body = _outbox.get()
+        for attempt in range(3):     # server가 잠깐 죽어도 수락 결과를 잃지 않게 재시도
+            try:
+                req = urllib.request.Request(os.environ["SERVER_CALLBACK_URL"],   # 예: http://localhost:8080/internal/ai/call-result
+                                             data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                             headers={"Content-Type": "application/json"}, method="POST")
+                urllib.request.urlopen(req, timeout=5).close()
+                break
+            except Exception as e:
+                print(f"[server 통보 실패 {attempt + 1}/3] callId={body.get('callId')} {body.get('result')}: {e}")
+                time.sleep(1 + attempt)
+
+
+def _post_to_server(body: dict) -> None:
+    """server(Spring) POST /internal/ai/call-result 로 통화 결과 전달. SERVER_CALLBACK_URL 미설정 시 생략."""
+    if os.getenv("SERVER_CALLBACK_URL"):
+        _outbox.put(body)
+
+
+threading.Thread(target=_sender, daemon=True).start()
 
 
 class VoicePipeline:
     def __init__(self):
         self.channel = SimulatedChannel()
-        self.incidents: dict[str, Dispatcher] = {}
+        self.incidents: dict[str, Dispatcher] = {}   # 시뮬레이션용 묶음 호출 (server 미연동)
+        self.calls: dict[int, Dispatcher] = {}        # server callId → 병원 1곳 통화
         self.lock = threading.Lock()
 
     # ----- 입력 -----
@@ -56,11 +70,50 @@ class VoicePipeline:
     # ----- 발신 -----
     def start_incident(self, patient: Patient, hospitals: list[Hospital]) -> Dispatcher:
         incident_id = uuid.uuid4().hex[:8]
-        d = Dispatcher(incident_id, patient, hospitals, self.channel, on_event=_post_to_server)
+        d = Dispatcher(incident_id, patient, hospitals, self.channel)
         with self.lock:
             self.incidents[incident_id] = d
             d.start(time.time())
         return d
+
+    # ----- server 형식: 병원 1곳 = callId 1개. 묶음·확대·선택은 server가 한다 -----
+    def start_call(self, call_id: int, phone: str, patient: Patient) -> Dispatcher:
+        """이미 있는 callId면 다시 걸지 않는다(server 재시도 대비). 허용 안 된 번호는 PermissionError."""
+        def notify(_incident_id: str, r: CallResult) -> None:
+            body = callback_body(call_id, r)
+            if body:
+                _post_to_server(body)
+
+        with self.lock:
+            if call_id in self.calls:
+                return self.calls[call_id]
+            # 병원 식별자 = 전화번호: 시뮬레이션 폰은 /sim/inbox/{번호}를 받는다
+            d = Dispatcher(f"call-{call_id}", patient, [Hospital(phone, phone, phone)], self.channel, on_event=notify)
+            d.start(time.time())
+            self.calls[call_id] = d
+        return d
+
+    def respond_call(self, call_id: int, text: Optional[str]) -> CallResult:
+        with self.lock:
+            d = self.calls[call_id]
+            return d.on_response(d.calls[0].hospital.hospital_id, text, time.time())
+
+    def cancel_call(self, call_id: int) -> bool:
+        """server가 취소(직접 전화·다른 병원 선택·전체 취소). server가 이미 상태를 바꿨으므로 콜백은 보내지 않는다."""
+        with self.lock:
+            d = self.calls.get(call_id)
+            if d is None:
+                return False
+            c = d.calls[0]
+            if c.status in (CallStatus.REJECTED.value, CallStatus.NO_ANSWER.value, CallStatus.CANCELLED.value):
+                return True              # 이미 끝난 통화: 결과를 덮어쓰지 않는다
+            if c.status == CallStatus.DIALING.value:
+                self.channel.hang_up(d.incident_id, c.hospital)
+            elif c.status in (CallStatus.DOCTOR_CHECKING.value, CallStatus.ACCEPTED.value):
+                # shortcut: 취소 사유를 server가 안 보내 "다른 병원 확정" 문구 하나로 알림, 직접 전화 사유가 필요하면 cancel 본문에 reason 추가
+                self.channel.dial(d.incident_id, c.hospital, CANCEL_OPENING)
+            c.status = CallStatus.CANCELLED.value   # 이후 tick·늦은 응답은 ACTIVE가 아니라 무시된다
+            return True
 
     # ----- 응답 -----
     def respond_text(self, incident_id: str, hospital_id: str, text: Optional[str]) -> CallResult:
@@ -74,5 +127,8 @@ class VoicePipeline:
     def tick_all(self) -> None:
         now = time.time()
         with self.lock:
-            for d in self.incidents.values():
-                d.tick(now)
+            for d in [*self.incidents.values(), *self.calls.values()]:
+                try:
+                    d.tick(now)
+                except Exception as e:   # 한 통화의 오류로 전체 타임아웃 처리가 멈추지 않게
+                    print(f"[tick 실패] {d.incident_id}: {e}")

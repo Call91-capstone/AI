@@ -1,0 +1,130 @@
+"""server(Spring) 형식 변환과 callId 단위 통화 흐름 — 표준 라이브러리만 사용.
+
+    cd AI && python -m unittest tests.test_contract -v
+"""
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.pop("LLM_BASE_URL", None)          # 규칙 기반만 테스트
+os.environ["ALLOWED_PHONES"] = "sim:"
+
+import pipeline  # noqa: E402
+from contract import extract_response, patient_from_script  # noqa: E402
+from llm.extract import extract  # noqa: E402
+
+# server ExtractResponse / CallResultCallback 필드 (Backend ai/dto/*.java)
+EXTRACT_KEYS = {"ktasLevel", "category", "warnings", "items", "missing"}
+CATEGORIES = {"CARDIAC_ARREST", "SEVERE_TRAUMA", "MI", "STROKE", "OTHER"}
+
+
+class TestExtractResponse(unittest.TestCase):
+    def test_shape_and_values(self):
+        r = extract_response(extract("70대 남자 의식 없고 CPR 5분째, 혈압 구십에 육십", use_llm=False))
+        self.assertTrue(EXTRACT_KEYS <= r.keys())
+        self.assertEqual((r["ktasLevel"], r["category"]), (1, "CARDIAC_ARREST"))
+        self.assertEqual(r["items"]["cprInProgress"], True)
+        self.assertEqual(r["items"]["bloodPressure"], "90/60")
+        self.assertNotIn("blood_pressure", r["items"])
+        self.assertTrue(all("_" not in k for k in r["missing"]))
+
+    def test_category_always_server_enum(self):
+        # server는 EmergencyCategory.valueOf(category)를 하므로 null·한글이면 500
+        for text in ["", "환자 있음", "교통사고 다리 골절 출혈 심함", "가슴 통증 식은땀", "말이 어눌하고 한쪽 마비"]:
+            r = extract_response(extract(text, use_llm=False))
+            self.assertIn(r["category"], CATEGORIES, text)
+            self.assertIn(r["ktasLevel"], (1, 2, 3), text)
+
+
+class TestScript(unittest.TestCase):
+    def test_server_script_to_patient(self):
+        # server는 vitalSigns를 DB의 JSON 문자열 그대로 넣는다 (CallService.createCallRequest)
+        p = patient_from_script({"ktasLevel": 1, "age": 70, "sex": "M", "chiefComplaint": "의식 없음",
+                                 "consciousness": "무반응", "cprInProgress": True,
+                                 "vitalSigns": '{"bloodPressure": "90/60", "pulse": 40}'})
+        self.assertEqual((p.age, p.sex, p.cpr, p.blood_pressure, p.pulse), (70, "M", True, "90/60", 40))
+        self.assertEqual(p.severity, "최중증")
+
+    def test_bad_vitals_and_unknown_keys_ignored(self):
+        p = patient_from_script({"ktasLevel": 9, "vitalSigns": "{깨진", "unknownField": 1})
+        self.assertEqual(p.severity, "중증")
+        self.assertEqual(patient_from_script({"ktasLevel": 4}).severity, "경증")
+
+
+class TestCallFlow(unittest.TestCase):
+    def setUp(self):
+        self.pipe = pipeline.VoicePipeline()
+        self.sent = []
+        patcher = mock.patch.object(pipeline, "_post_to_server", self.sent.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def start(self, call_id=12, phone="sim:1"):
+        return self.pipe.start_call(call_id, phone, patient_from_script({"ktasLevel": 1, "age": 70}))
+
+    def test_accept_callback(self):
+        self.start()
+        inbox = self.pipe.channel.pop("sim:1")
+        self.assertEqual((inbox[0]["type"], inbox[0]["incident_id"]), ("call", "call-12"))
+        self.assertEqual(self.sent, [])                     # 발신 중은 server가 먼저 정한 상태라 안 보냄
+        self.pipe.respond_call(12, "수용 가능합니다")
+        self.assertEqual(self.sent, [{"callId": 12, "result": "ACCEPTED",
+                                      "transcript": "수용 가능합니다", "recordingUrl": None}])
+
+    def test_doctor_checking_then_reject(self):
+        self.start()
+        self.pipe.respond_call(12, "의사 선생님 확인해볼게요")
+        self.pipe.respond_call(12, "병상 없어요")
+        self.assertEqual([b["result"] for b in self.sent], ["DOCTOR_CHECKING", "REJECTED"])
+
+    def test_no_answer_timeout(self):
+        d = self.start()
+        d.tick(d.started_at + 41)
+        self.assertEqual([b["result"] for b in self.sent], ["NO_ANSWER"])
+
+    def test_cancel_hangs_up_without_callback(self):
+        self.start()
+        self.pipe.channel.pop("sim:1")
+        self.assertTrue(self.pipe.cancel_call(12))
+        self.assertEqual(self.pipe.channel.pop("sim:1")[0]["type"], "hang_up")
+        self.pipe.respond_call(12, "수용 가능합니다")      # 취소 뒤 늦은 응답은 무시
+        self.pipe.tick_all()
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.pipe.cancel_call(999))
+
+    def test_cancel_after_doctor_checking_notifies_hospital(self):
+        self.start()
+        self.pipe.respond_call(12, "의사 선생님 확인해볼게요")
+        self.pipe.channel.pop("sim:1")
+        self.pipe.cancel_call(12)
+        self.assertIn("취소", self.pipe.channel.pop("sim:1")[0]["script"])
+
+    def test_cancel_keeps_finished_result(self):
+        self.start()
+        self.pipe.respond_call(12, "병상 없어요")
+        self.pipe.cancel_call(12)
+        self.assertEqual(self.pipe.calls[12].calls[0].status, "거절")
+
+    def test_tick_error_does_not_stop_others(self):
+        broken = self.start(call_id=1)
+        ok = self.start(call_id=2, phone="sim:2")
+        broken.tick = mock.Mock(side_effect=RuntimeError("TTS 오류"))
+        ok.calls[0].started_at -= 41
+        self.pipe.tick_all()
+        self.assertEqual([b["result"] for b in self.sent], ["NO_ANSWER"])
+
+    def test_retry_same_call_id_does_not_redial(self):
+        self.start()
+        self.start()
+        self.assertEqual(len(self.pipe.channel.pop("sim:1")), 1)
+
+    def test_real_number_blocked_and_not_registered(self):
+        with self.assertRaises(PermissionError):
+            self.start(phone="052-250-7000")
+        self.assertNotIn(12, self.pipe.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

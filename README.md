@@ -45,6 +45,21 @@ H100 — `.env.example`을 `.env`로 복사 후 `STT_BACKEND=whisper`, `TTS_BACK
 
 ## API 요약
 
+server(Spring) 연동은 아래 4개를 쓴다. 형식은 server 레포 README 6절 기준 (camelCase).
+병원 묶음·확대·선택·취소 판단은 server가 하고, AI는 callId 하나당 병원 1곳에 전화해 응답을 분류한다.
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| POST | `/extract` | `{transcript}` → `{ktasLevel, category, warnings, items, missing, questions}` |
+| POST | `/call` | `{callId, hospitalPhone, script}` → 발신. `ALLOWED_PHONES` 밖 번호는 400 |
+| POST | `/call/{callId}/cancel` | 발신 중단 (모르는 callId도 200) |
+| POST | `/call/{callId}/response` | `{text}` 간호사 응답 (시뮬레이션 폰은 `/sim/inbox/{hospitalPhone}`로 대본 수신) |
+
+결과는 `SERVER_CALLBACK_URL`(`/internal/ai/call-result`)로 `{callId, result, transcript, recordingUrl}` POST.
+`result`는 `ACCEPTED | REJECTED | DOCTOR_CHECKING | NO_ANSWER`. `ktasLevel`은 AI 중증도 3단계를 1~3에 대응시킨 임시값이다.
+
+아래는 server 없이 쓰는 시뮬레이션용 묶음 호출 API (server로 통보하지 않음).
+
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | POST | `/intake/text` | `{text, base?}` → 환자 데이터 + 되묻기 질문 + 경고 |
@@ -57,7 +72,6 @@ H100 — `.env.example`을 `.env`로 복사 후 `STT_BACKEND=whisper`, `TTS_BACK
 | POST | `/incidents/{id}/direct/{hid}/result` | 직접 통화 결과 기록 |
 | GET | `/sim/inbox/{hid}` | 시뮬레이션 폰이 대본·음성·문자 수신 |
 
-상태 변화는 `SERVER_CALLBACK_URL`로 server에 POST된다.
 
 ## 안전 규칙
 - 실제 병원 번호로 발신 금지 — `ALLOWED_PHONES` 접두사 외 번호는 `PermissionError`
