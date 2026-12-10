@@ -84,6 +84,26 @@ class TestScriptAndClassify(unittest.TestCase):
             r = classify(text, use_llm=False)
             self.assertEqual((r.status, r.reject_reason), (status, reason), text)
 
+    def test_llm_bad_values_dropped(self):
+        from unittest import mock
+        bad = {"age": "70세", "blood_pressure": "null/80", "pulse": True, "sex": "남", "cpr": True,
+               "medications": ["와파린", None], "emergency_type": "심장마비", "unknown": 1}
+        client = mock.Mock(chat_json=mock.Mock(return_value=bad))
+        with mock.patch.object(sys.modules["llm.extract"], "get_client", return_value=client):
+            p = extract("환자 있음", now=NOW).patient
+        self.assertEqual((p.age, p.blood_pressure, p.pulse, p.sex), (None, None, None, None))
+        self.assertEqual((p.cpr, p.medications), (True, ["와파린"]))
+
+    def test_llm_fills_only_gaps(self):
+        from unittest import mock
+        llm = {"blood_pressure": "90/60", "pulse": 80, "medications": ["와파린", "아스피린"]}
+        client = mock.Mock(chat_json=mock.Mock(return_value=llm))
+        with mock.patch.object(sys.modules["llm.extract"], "get_client", return_value=client):
+            r = extract("70세 남자 혈압 900에 60 와파린 복용", now=NOW)
+        self.assertEqual((r.patient.blood_pressure, r.patient.pulse), ("900/60", 80))   # 규칙 값 유지
+        self.assertEqual(r.patient.medications, ["와파린", "아스피린"])                 # 목록은 합침
+        self.assertTrue(r.warnings)                                                    # 재확인 경고 유지
+
     def test_classify_repeated_words_do_not_hang(self):
         for word in ("네", "네 ", "  가능합니다", "지금 "):   # STT가 같은 말을 반복 출력해도 멈추면 안 됨
             self.assertNotEqual(classify(word * 300 + "음", use_llm=False).status, "수락")

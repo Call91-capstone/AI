@@ -39,6 +39,8 @@ class TestConfig(unittest.TestCase):
                     {"choices": [{"message": {"content": "ok"}}]}).encode()
                 self.assertEqual(LLMClient("http://x/v1", "m", api_key=key).chat("s", "u"), "ok")
                 self.assertEqual(m.call_args[0][0].get_header("Authorization"), expected)
+                # urllib는 헤더 이름을 "User-agent"로 저장한다. 기본 UA면 학교 LLM이 403
+                self.assertEqual(m.call_args[0][0].get_header("User-agent"), "Call91-AI/1.0")
 
 
 if __name__ == "__main__":

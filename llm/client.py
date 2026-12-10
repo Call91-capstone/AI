@@ -35,7 +35,8 @@ class LLMClient:
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
-        headers = {"Content-Type": "application/json"}
+        # 학교 LLM 앞단 Cloudflare가 기본 UA(Python-urllib)를 403(1010)으로 막는다
+        headers = {"Content-Type": "application/json", "User-Agent": "Call91-AI/1.0"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(

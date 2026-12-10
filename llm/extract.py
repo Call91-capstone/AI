@@ -342,8 +342,9 @@ def sanity_check(p: Patient) -> list[str]:
     w = []
     if p.age is not None and not 0 <= p.age <= 120:
         w.append(f"나이 {p.age}세가 맞나요?")
-    if p.blood_pressure and "/" in p.blood_pressure:
-        s, d = (int(x) for x in p.blood_pressure.split("/"))
+    bp = re.fullmatch(r"(\d+)/(\d+)", p.blood_pressure or "")
+    if bp:
+        s, d = int(bp.group(1)), int(bp.group(2))
         if not (30 <= s <= 300 and 10 <= d <= 200 and d < s):
             w.append(f"혈압 {p.blood_pressure}이 맞나요?")
     if p.pulse is not None and not 0 <= p.pulse <= 250:
@@ -382,6 +383,37 @@ emergency_type("심정지"|"중증외상"|"급성심근경색"|"뇌졸중"|"기�
 extra(object: witnessed, defibrillation, rosc, mechanism, injury_site, bleeding, ecg_abnormal, last_known_well, paralysis 중 언급된 것만)"""
 
 
+_LLM_TYPES = {
+    "age": int, "gcs": int, "cpr_minutes": int, "pulse": int, "spo2": int, "cpr": bool,
+    "chief_complaint": str, "medications": list, "surgery_history": list, "extra": dict,
+}
+_LLM_ENUMS = {
+    "sex": {"M", "F"},
+    "consciousness": {"명료", "언어반응", "통증반응", "무반응"},
+    "emergency_type": {t.value for t in EmergencyType},
+}
+
+
+def _clean_llm(data: dict) -> dict:
+    """LLM 출력에서 형식이 맞는 값만 남긴다. "null/80" 같은 값이 들어오면 추출 전체가 멈췄다."""
+    out = {}
+    for k, v in data.items():
+        if k in _LLM_ENUMS:
+            ok = v in _LLM_ENUMS[k]
+        elif k == "blood_pressure":
+            ok = isinstance(v, str) and re.fullmatch(r"\d{2,3}/\d{2,3}", v) is not None
+        elif k in _LLM_TYPES:
+            t = _LLM_TYPES[k]
+            ok = isinstance(v, t) and not (t is int and isinstance(v, bool))
+            if ok and t is list:
+                v = [x for x in v if isinstance(x, str)]
+        else:
+            ok = False
+        if ok:
+            out[k] = v
+    return out
+
+
 def _merge(base: Patient, new: Patient) -> Patient:
     """new에서 값이 있는 항목만 base에 덮어쓴다 (되묻기 답변 병합에도 사용)."""
     d = base.to_dict()
@@ -401,7 +433,11 @@ def extract(text: str, base: Optional[Patient] = None, use_llm: bool = True,
     if client is not None:
         try:
             data = client.chat_json(LLM_SYSTEM, text)
-            p = _merge(p, Patient.from_dict(data))
+            # 규칙 값 우선, LLM은 빈 항목만 채운다: LLM이 "혈압 900에 60"을 90/60으로 고쳐 재확인 경고를 없앴다
+            llm = Patient.from_dict(_clean_llm(data))
+            lists = {k: list(dict.fromkeys(getattr(p, k) + getattr(llm, k))) for k in ("medications", "surgery_history")}
+            p = _merge(llm, p)
+            p.medications, p.surgery_history = lists["medications"], lists["surgery_history"]   # 목록은 합친다
         except Exception as e:  # LLM 실패 시 규칙 결과로 계속 진행 (현장에서 멈추면 안 됨)
             p.extra["_llm_error"] = str(e)[:200]
     if base is not None:
