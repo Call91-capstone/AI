@@ -70,8 +70,18 @@ class TestCallFlow(unittest.TestCase):
         self.assertEqual((inbox[0]["type"], inbox[0]["incident_id"]), ("call", "call-12"))
         self.assertEqual(self.sent, [])                     # 발신 중은 server가 먼저 정한 상태라 안 보냄
         self.pipe.respond_call(12, "수용 가능합니다")
+        self.assertEqual(self.sent, [])                     # 수락 확인 중: server에는 아직 발신 중
+        self.pipe.respond_call(12, "네")
         self.assertEqual(self.sent, [{"callId": 12, "result": "ACCEPTED",
-                                      "transcript": "수용 가능합니다", "recordingUrl": None}])
+                                      "transcript": "수용 가능합니다 / 네", "recordingUrl": None}])
+
+    def test_llm_false_accept_needs_confirm(self):
+        # LLM이 "병상 나는 대로 받을게요"를 수락으로 판단해도, 확정 질문에 '네'가 없으면 수락이 아니다
+        self.start()
+        with mock.patch("call.dispatcher.classify", return_value=mock.Mock(status="수락", reject_reason=None)):
+            self.pipe.respond_call(12, "병상 나는 대로 받을게요")
+        self.pipe.respond_call(12, "아 그게 지금은 병상이 없어서요")
+        self.assertEqual([b["result"] for b in self.sent], ["DOCTOR_CHECKING"])
 
     def test_doctor_checking_then_reject(self):
         self.start()

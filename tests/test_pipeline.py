@@ -12,7 +12,7 @@ os.environ.pop("LLM_BASE_URL", None)          # 규칙 기반만 테스트
 os.environ["ALLOWED_PHONES"] = "sim:"
 
 from call import Dispatcher, SimulatedChannel  # noqa: E402
-from llm.classify import classify  # noqa: E402
+from llm.classify import classify, classify_confirm  # noqa: E402
 from llm.extract import extract  # noqa: E402
 from llm.korean_num import normalize_numbers  # noqa: E402
 from llm.script import OPENING, build_script  # noqa: E402
@@ -132,6 +132,10 @@ class TestDispatcher(unittest.TestCase):
         d.tick(30)                                                   # 30초 → +2곳
         self.assertEqual(self.statuses()[3:6], ["발신 중", "발신 중", "대기"])
         d.on_response("H004", "네 받을게요 오세요", 35)
+        self.assertIsNone(d.confirmed)                               # 바로 확정하지 않고 다시 묻는다
+        self.assertEqual(self.statuses()[3], "수락 확인 중")
+        self.assertIn("'네' 또는 '아니요'", d.channel.pop("H004")[-1]["script"])
+        d.on_response("H004", "네", 38)
         self.assertEqual(d.confirmed, "H004")
         self.assertEqual(self.statuses(), ["거절", "취소", "취소", "수락", "취소", "취소", "취소"])
         self.assertEqual(d.on_response("H003", "가능합니다", 40).status, "취소")   # 늦은 응답 무시
@@ -183,7 +187,37 @@ class TestDispatcher(unittest.TestCase):
         d = self.d
         d.start(0)
         d.on_responses([("H003", "네 오세요"), ("H002", "받을게요")], 10)
+        self.assertIsNone(d.confirmed)
+        d.on_responses([("H003", "네"), ("H002", "네 맞습니다")], 15)
         self.assertEqual(d.confirmed, "H002")                        # eta 7 < 8
+        self.assertEqual(self.statuses()[2], "취소")
+
+    def test_confirm_answers(self):
+        d = self.d
+        d.start(0)
+        for hid in ("H001", "H002", "H003"):
+            d.on_response(hid, "수용 가능합니다", 5)
+        d.on_response("H001", "아니요", 8)
+        d.on_response("H002", "음 그게요", 8)                          # 애매 → 확정하지 않음
+        d.tick(26)                                                   # H003 확정 대답 없이 20초
+        self.assertEqual(self.statuses()[:3], ["거절", "의사 확인 중", "의사 확인 중"])
+        self.assertIsNone(d.confirmed)
+        self.assertEqual(d.calls[0].result(8).transcript, "수용 가능합니다 / 아니요")
+
+    def test_confirm_question_dial_failure(self):
+        d = self.d
+        d.start(0)
+        d.channel.dial = lambda *a: (_ for _ in ()).throw(RuntimeError("TTS 오류"))
+        d.on_response("H001", "수용 가능합니다", 5)
+        self.assertEqual(self.statuses()[0], "의사 확인 중")
+
+    def test_classify_confirm(self):
+        for text, status in [("네", "수락"), ("네 맞습니다", "수락"), ("예, 확정해 주세요", "수락"),
+                             ("아니요", "거절"), ("아뇨 안 돼요", "거절"), ("아직이요", "의사 확인 중"),
+                             ("잠깐만요", "의사 확인 중"), ("네 근데 잠깐만요", "의사 확인 중"),
+                             ("", "의사 확인 중"), (None, "의사 확인 중"), ("음", "의사 확인 중"),
+                             ("네 아니 맞아요", "의사 확인 중"), ("네?", "의사 확인 중")]:
+            self.assertEqual(classify_confirm(text).status, status, text)
 
     def test_mild_sequential(self):
         p = extract("30세 여자 의식 명료 복통", now=NOW).patient

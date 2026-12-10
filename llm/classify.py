@@ -82,6 +82,26 @@ LLM_SYSTEM = """너는 응급실 간호사의 전화 응답을 분류한다. JSO
 확실하지 않으면 "의사 확인 중"으로 답한다 (수락으로 잘못 판단하는 것이 가장 위험하다)."""
 
 
+_CONFIRM_YES = re.compile(r"(?:네|예|넵)(?:[\s.,!]*(?:네|예|맞습니다|맞아요|그렇습니다|확정(?:해\s*주세요|합니다|이요)?))*[\s.,!]*")
+_CONFIRM_WAIT = r"아직|잠시만|잠깐만|확인\s*(?:해|하고|중)|기다려"
+_CONFIRM_NO = r"아니|아뇨|안\s*(?:돼|되|됩)|못\s*받|어렵|취소|거절"
+
+
+def classify_confirm(text: Optional[str]) -> ClassifyResult:
+    """확정 질문("네/아니요로 답해 주세요")에 대한 대답. 규칙만 쓴다: LLM이 다시 수락 오판을 만들지 않게.
+
+    '네'만 있는 대답만 수락. 애매하거나 대답이 없으면 확정하지 않고 '의사 확인 중'(구급대원 직접 확인 대상).
+    """
+    t = " ".join((text or "").split())
+    if t and _CONFIRM_YES.fullmatch(t):
+        return ClassifyResult(CallStatus.ACCEPTED.value)
+    if re.search(_CONFIRM_WAIT, t):
+        return ClassifyResult(CallStatus.DOCTOR_CHECKING.value)
+    if re.search(_CONFIRM_NO, t) and not re.match(r"(?:네|예|넵)", t):   # "네 아니 맞아요"는 거절로 확정하지 않음
+        return ClassifyResult(CallStatus.REJECTED.value, _reject_reason(t))
+    return ClassifyResult(CallStatus.DOCTOR_CHECKING.value, None, 0.0)
+
+
 def classify(text: Optional[str], use_llm: bool = True) -> ClassifyResult:
     r = classify_rules(text)
     if r is not None:

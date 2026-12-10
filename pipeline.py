@@ -109,7 +109,7 @@ class VoicePipeline:
                 return True              # 이미 끝난 통화: 결과를 덮어쓰지 않는다
             if c.status == CallStatus.DIALING.value:
                 self.channel.hang_up(d.incident_id, c.hospital)
-            elif c.status in (CallStatus.DOCTOR_CHECKING.value, CallStatus.ACCEPTED.value):
+            elif c.status in (CallStatus.DOCTOR_CHECKING.value, CallStatus.CONFIRMING.value, CallStatus.ACCEPTED.value):
                 # shortcut: 취소 사유를 server가 안 보내 "다른 병원 확정" 문구 하나로 알림, 직접 전화 사유가 필요하면 cancel 본문에 reason 추가
                 self.channel.dial(d.incident_id, c.hospital, CANCEL_OPENING)
             c.status = CallStatus.CANCELLED.value   # 이후 tick·늦은 응답은 ACTIVE가 아니라 무시된다
