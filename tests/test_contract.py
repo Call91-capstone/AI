@@ -38,6 +38,24 @@ class TestExtractResponse(unittest.TestCase):
             self.assertIn(r["ktasLevel"], (1, 2, 3), text)
 
 
+class TestAudioEval(unittest.TestCase):
+    def test_transcribe_cases_uses_only_recorded_ids(self):
+        import tempfile
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+        from eval_extract import transcribe_cases
+        cases = [{"id": "H01", "text": "원문1"}, {"id": "H02", "text": "원문2"}]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "H02.wav"), "wb") as f:
+                f.write("인식된 글자".encode())          # STT_BACKEND=text: 바이트를 글자로 통과
+            # get_stt는 캐시되므로 앞뒤로 비워 다른 테스트·.env 설정의 영향을 끊는다
+            import stt
+            stt.get_stt.cache_clear()
+            self.addCleanup(stt.get_stt.cache_clear)
+            with mock.patch.dict(os.environ, {"STT_BACKEND": "text"}):
+                out = transcribe_cases(cases, d)
+        self.assertEqual(out, [{"id": "H02", "original": "원문2", "text": "인식된 글자"}])
+
+
 class TestScript(unittest.TestCase):
     def test_server_script_to_patient(self):
         # server는 vitalSigns를 DB의 JSON 문자열 그대로 넣는다 (CallService.createCallRequest)
