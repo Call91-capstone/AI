@@ -100,7 +100,7 @@ async def extract_audio_for_server(request: Request):
     if not audio:
         raise HTTPException(400, "음성 파일이 비어 있습니다")
     try:
-        load_audio(audio)        # 형식만 먼저 확인: 여기서 실패하면 보낸 쪽 문제(400), 이후 오류는 서버 문제(500)
+        await asyncio.to_thread(load_audio, audio)   # m4a 디코딩은 느려 이벤트 루프를 막지 않게. 형식만 먼저 확인: 여기서 실패하면 보낸 쪽 문제(400), 이후 오류는 서버 문제(500)
     except Exception as e:
         raise HTTPException(400, f"음성을 읽을 수 없습니다 (WAV 권장): {type(e).__name__}")
     # 음성 인식은 수 초 걸린다: 이벤트 루프(발신·시간 초과 처리)를 막지 않게 별도 스레드에서

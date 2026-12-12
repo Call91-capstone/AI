@@ -2,7 +2,10 @@
 
     cd AI && python -m unittest tests.test_contract -v
 """
+import importlib.util
 import os
+import shutil
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -69,6 +72,30 @@ class TestExtractResponse(unittest.TestCase):
         first = extract("40세 남자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", use_llm=False).patient
         self.assertEqual(first.ktas, 4)
         self.assertEqual(extract("혈압 70에 40", base=first, use_llm=False).patient.ktas, 1)
+
+
+class TestLoadAudio(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("afconvert") and importlib.util.find_spec("faster_whisper")
+                         and importlib.util.find_spec("soundfile"), "맥 afconvert + faster-whisper 필요")
+    def test_m4a_same_as_wav(self):
+        # 아이폰 음성 메모(m4a)를 그대로 올려도 WAV와 같은 16kHz 소리로 읽는다
+        import math
+        import struct
+        import tempfile
+        import wave
+        from stt.denoise import load_audio
+        with tempfile.TemporaryDirectory() as d:
+            wav_path, m4a_path = os.path.join(d, "a.wav"), os.path.join(d, "a.m4a")
+            with wave.open(wav_path, "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+                w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 10))) for i in range(16000)))
+            subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", wav_path, m4a_path], check=True)
+            a, sr_a = load_audio(open(wav_path, "rb").read())
+            b, sr_b = load_audio(open(m4a_path, "rb").read())
+        self.assertEqual((sr_a, sr_b), (16000, 16000))
+        self.assertLess(abs(len(a) - len(b)), 16000 * 0.1)          # 길이 1초, 인코더 여백 0.1초 이내
+        with self.assertRaises(Exception):
+            load_audio(b"not audio")                                  # api가 400으로 바꾼다
 
 
 class TestAudioEval(unittest.TestCase):
