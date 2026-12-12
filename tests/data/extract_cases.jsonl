@@ -28,7 +28,7 @@
 {"id": "TR13", "type": "중증외상", "text": "52세 여자 추락 2층 높이, 의식 명료, 골반 골절 의심", "expect": {"age": 52, "sex": "F", "consciousness": "명료", "emergency_type": "중증외상", "extra.mechanism": "추락", "extra.injury_site": "골반"}}
 {"id": "MI01", "type": "급성심근경색", "text": "58세 남자 30분 전부터 흉통, 식은땀, 혈압 150에 90, 심전도 ST 상승", "expect": {"age": 58, "sex": "M", "blood_pressure": "150/90", "onset_min_ago": 30, "emergency_type": "급성심근경색", "severity": "중증", "extra.ecg_abnormal": true}}
 {"id": "MI02", "type": "급성심근경색", "text": "65세 여자 가슴 통증 1시간 전 시작, 니트로글리세린 복용 후에도 지속, 스텐트 시술 이력", "expect": {"age": 65, "sex": "F", "onset_min_ago": 60, "medications": ["니트로글리세린"], "surgery_history": ["스텐트"], "emergency_type": "급성심근경색"}}
-{"id": "MI03", "type": "급성심근경색", "text": "70대 남성 가슴이 조이는 통증, 맥박 50, 혈압 85에 50, 의식 명료", "expect": {"age": 70, "sex": "M", "pulse": 50, "blood_pressure": "85/50", "consciousness": "명료", "emergency_type": "급성심근경색", "severity": "중증"}}
+{"id": "MI03", "type": "급성심근경색", "text": "70대 남성 가슴이 조이는 통증, 맥박 50, 혈압 85에 50, 의식 명료", "expect": {"age": 70, "sex": "M", "pulse": 50, "blood_pressure": "85/50", "consciousness": "명료", "emergency_type": "급성심근경색", "severity": "최중증"}}
 {"id": "MI04", "type": "급성심근경색", "text": "45세 남자 흉통 20분째, 심전도 정상, 고지혈증약 복용", "expect": {"age": 45, "sex": "M", "onset_min_ago": 20, "medications": ["고지혈증약"], "emergency_type": "급성심근경색", "extra.ecg_abnormal": false}}
 {"id": "MI05", "type": "급성심근경색", "text": "62세 여성 갑자기 가슴 통증, 저녁 7시쯤 시작, 당뇨약 복용 중", "expect": {"age": 62, "sex": "F", "onset_min_ago": 25, "medications": ["당뇨약"], "emergency_type": "급성심근경색"}}
 {"id": "MI06", "type": "급성심근경색", "text": "55세 남자 흉통 호소 심근경색 의심, 과거 심장 스텐트 시술, 아스피린 플라빅스 복용", "expect": {"age": 55, "sex": "M", "medications": ["아스피린", "플라빅스"], "surgery_history": ["스텐트"], "emergency_type": "급성심근경색"}}
@@ -52,7 +52,7 @@
 {"id": "ST12", "type": "뇌졸중", "text": "남자 70세 마비는 없고 말이 어눌함, 마지막 정상 확인 15분 전", "expect": {"age": 70, "sex": "M", "emergency_type": "뇌졸중", "extra.last_known_well": "present", "extra.paralysis": true}}
 {"id": "OT01", "type": "기타", "text": "30세 여자 의식 명료, 복통 호소, 혈압 120에 80, 맥박 88", "expect": {"age": 30, "sex": "F", "consciousness": "명료", "blood_pressure": "120/80", "pulse": 88, "emergency_type": "기타", "severity": "경증"}}
 {"id": "OT02", "type": "기타", "text": "45세 남자 저혈당 의심, 의식 혼미, 인슐린 복용 중", "expect": {"age": 45, "sex": "M", "medications": ["인슐린"], "emergency_type": "기타"}}
-{"id": "OT03", "type": "기타", "text": "22세 여성 호흡곤란, 천식 과거력, 새츄 89", "expect": {"age": 22, "sex": "F", "spo2": 89, "emergency_type": "기타", "severity": "중증"}}
+{"id": "OT03", "type": "기타", "text": "22세 여성 호흡곤란, 천식 과거력, 새츄 89", "expect": {"age": 22, "sex": "F", "spo2": 89, "emergency_type": "기타", "severity": "최중증"}}
 {"id": "OT04", "type": "기타", "text": "8세 남아 열성 경련 후 의식 회복, 의식 명료", "expect": {"age": 8, "sex": "M", "consciousness": "명료", "emergency_type": "기타"}}
 {"id": "OT05", "type": "기타", "text": "70세 남자 어지러움 호소, 혈압 90에 60, 의식은 명료, 수술력 없음, 복용약 없음", "expect": {"age": 70, "sex": "M", "blood_pressure": "90/60", "consciousness": "명료", "surgery_history": ["없음"], "medications": ["없음"], "emergency_type": "기타", "severity": "경증"}}
 {"id": "OT06", "type": "기타", "text": "35세 여자 약물 과다복용, 의식 통증에 반응, 맥박 120", "expect": {"age": 35, "sex": "F", "consciousness": "통증반응", "pulse": 120, "medications": [], "emergency_type": "기타", "severity": "중증"}}
@@ -130,7 +130,7 @@
 {"id": "MI22", "type": "급성심근경색", "text": "51세 남자 흉통 있었다가 지금은 없음, 심전도 정상", "expect": {"age": 51, "sex": "M", "extra.ecg_abnormal": false}}
 {"id": "MI23", "type": "급성심근경색", "text": "66세 여성 심근경색 과거력, 스텐트 시술, 오늘 흉통 재발 15분째, 클로피도그렐 아스피린 복용", "expect": {"age": 66, "sex": "F", "surgery_history": ["스텐트"], "onset_min_ago": 15, "medications": ["클로피도그렐", "아스피린"], "emergency_type": "급성심근경색"}}
 {"id": "MI24", "type": "급성심근경색", "text": "39세 남성 운동 후 가슴 통증, 심전도 이상 없음, 혈압 130에 85", "expect": {"age": 39, "sex": "M", "blood_pressure": "130/85", "extra.ecg_abnormal": false}}
-{"id": "MI25", "type": "급성심근경색", "text": "74세 남자 의식 저하 동반한 흉통, 혈압 80에 50, 맥박 40", "expect": {"age": 74, "sex": "M", "blood_pressure": "80/50", "pulse": 40, "emergency_type": "급성심근경색", "severity": "중증"}}
+{"id": "MI25", "type": "급성심근경색", "text": "74세 남자 의식 저하 동반한 흉통, 혈압 80에 50, 맥박 40", "expect": {"age": 74, "sex": "M", "blood_pressure": "80/50", "pulse": 40, "emergency_type": "급성심근경색", "severity": "최중증"}}
 {"id": "MI26", "type": "급성심근경색", "text": "57세 여자 등까지 뻗치는 가슴 통증, 1시간 반 전 시작", "expect": {"age": 57, "sex": "F", "onset_min_ago": 90, "emergency_type": "급성심근경색"}}
 {"id": "MI27", "type": "급성심근경색", "text": "남 64세 흉통 호소 심전도 STEMI 소견", "expect": {"age": 64, "sex": "M", "emergency_type": "급성심근경색", "extra.ecg_abnormal": true}}
 {"id": "MI28", "type": "급성심근경색", "text": "60대 남성 가슴 통증, 7시 10분에 시작, 혈압약 먹고 있음", "expect": {"age": 60, "sex": "M", "onset_min_ago": 15, "medications": ["혈압약"], "emergency_type": "급성심근경색"}}
@@ -168,16 +168,16 @@
 {"id": "ST34", "type": "뇌졸중", "text": "45세 여성 갑작스런 극심한 두통, 의식 명료, 혈압 190에 100", "expect": {"age": 45, "sex": "F", "consciousness": "명료", "blood_pressure": "190/100", "emergency_type": "뇌졸중"}}
 {"id": "ST35", "type": "뇌졸중", "text": "남자 70대 편마비 증상 40분째, 마지막 정상 40분 전", "expect": {"age": 70, "sex": "M", "onset_min_ago": 40, "emergency_type": "뇌졸중", "extra.paralysis": true, "extra.last_known_well": "present"}}
 {"id": "ST36", "type": "뇌졸중", "text": "62세 남 한쪽 다리 힘 빠짐, 아스피린 플라빅스 복용, 스텐트 시술", "expect": {"age": 62, "sex": "M", "medications": ["아스피린", "플라빅스"], "surgery_history": ["스텐트"], "emergency_type": "뇌졸중", "extra.paralysis": true}}
-{"id": "ST37", "type": "뇌졸중", "text": "88세 여자 의식 저하, 우측 편마비, GCS 8", "expect": {"age": 88, "sex": "F", "gcs": 8, "emergency_type": "뇌졸중", "severity": "중증", "extra.paralysis": true}}
+{"id": "ST37", "type": "뇌졸중", "text": "88세 여자 의식 저하, 우측 편마비, GCS 8", "expect": {"age": 88, "sex": "F", "gcs": 8, "emergency_type": "뇌졸중", "severity": "최중증", "extra.paralysis": true}}
 {"id": "ST38", "type": "뇌졸중", "text": "52세 남성 말할 때 단어가 안 나오고 오른쪽 얼굴 처짐, 30분 전", "expect": {"age": 52, "sex": "M", "onset_min_ago": 30, "emergency_type": "뇌졸중", "extra.paralysis": true}}
-{"id": "OT09", "type": "기타", "text": "25세 여자 땅콩 먹고 전신 두드러기, 호흡곤란, 혈압 80에 50", "expect": {"age": 25, "sex": "F", "blood_pressure": "80/50", "emergency_type": "기타", "severity": "중증"}}
+{"id": "OT09", "type": "기타", "text": "25세 여자 땅콩 먹고 전신 두드러기, 호흡곤란, 혈압 80에 50", "expect": {"age": 25, "sex": "F", "blood_pressure": "80/50", "emergency_type": "기타", "severity": "최중증"}}
 {"id": "OT10", "type": "기타", "text": "67세 남성 당뇨 환자 저혈당 의심, 혈당 40, 의식 저하, 인슐린 사용", "expect": {"age": 67, "sex": "M", "medications": ["인슐린"], "emergency_type": "기타"}}
 {"id": "OT11", "type": "기타", "text": "8살 남아 열성 경련 5분째, 체온 39도", "expect": {"age": 8, "sex": "M", "onset_min_ago": 5, "emergency_type": "기타"}}
 {"id": "OT12", "type": "기타", "text": "33세 여성 복통 심함, 하복부, 혈압 100에 70, 임신 가능성 있음", "expect": {"age": 33, "sex": "F", "blood_pressure": "100/70", "emergency_type": "기타"}}
-{"id": "OT13", "type": "기타", "text": "78세 남자 호흡곤란, COPD 과거력, 산소포화도 82", "expect": {"age": 78, "sex": "M", "spo2": 82, "emergency_type": "기타", "severity": "중증"}}
+{"id": "OT13", "type": "기타", "text": "78세 남자 호흡곤란, COPD 과거력, 산소포화도 82", "expect": {"age": 78, "sex": "M", "spo2": 82, "emergency_type": "기타", "severity": "최중증"}}
 {"id": "OT14", "type": "기타", "text": "29세 남성 수면제 다량 복용, 의식 기면, 맥박 60", "expect": {"age": 29, "sex": "M", "pulse": 60, "emergency_type": "기타"}}
 {"id": "OT15", "type": "기타", "text": "45세 여자 고열 40도, 오한, 의식 명료, 혈압 90에 60", "expect": {"age": 45, "sex": "F", "consciousness": "명료", "blood_pressure": "90/60", "emergency_type": "기타"}}
-{"id": "OT16", "type": "기타", "text": "70대 여자 혈변 다량, 어지러움, 혈압 85에 50, 맥박 120", "expect": {"age": 70, "sex": "F", "blood_pressure": "85/50", "pulse": 120, "emergency_type": "기타", "severity": "중증"}}
+{"id": "OT16", "type": "기타", "text": "70대 여자 혈변 다량, 어지러움, 혈압 85에 50, 맥박 120", "expect": {"age": 70, "sex": "F", "blood_pressure": "85/50", "pulse": 120, "emergency_type": "기타", "severity": "최중증"}}
 {"id": "OT17", "type": "기타", "text": "19세 남자 천식 발작, 쌕쌕거림, 새츄 88", "expect": {"age": 19, "sex": "M", "spo2": 88, "emergency_type": "기타"}}
 {"id": "OT18", "type": "기타", "text": "56세 남성 경련 후 의식 회복 중, 간질 약 복용 중", "expect": {"age": 56, "sex": "M", "medications": ["간질"], "emergency_type": "기타"}}
 {"id": "OT19", "type": "기타", "text": "62세 여성 구토와 설사, 탈수, 의식 명료, 복용약 없음", "expect": {"age": 62, "sex": "F", "consciousness": "명료", "medications": ["없음"], "emergency_type": "기타", "severity": "경증"}}

@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from llm.extract import ExtractResult
+from llm.extract import SEVERITY_BY_KTAS, ExtractResult, ktas_level
 from schema import CallResult, CallStatus, EmergencyType, Patient, Severity
 
 # server EmergencyCategory 이름
@@ -18,8 +18,6 @@ CATEGORY = {
     EmergencyType.STROKE.value: "STROKE",
     EmergencyType.OTHER.value: "OTHER",
 }
-# shortcut: AI 중증도 3단계를 KTAS 1~3에 대응시킨 임시값(4·5 안 씀), 실제 KTAS 판정 규칙이 생기면 교체
-KTAS = {Severity.CRITICAL.value: 1, Severity.SEVERE.value: 2, Severity.MILD.value: 3}
 # server가 콜백으로 받는 4종. 발신 중·취소·직접 전화는 server가 먼저 정한 상태라 보내지 않는다
 CALLBACK_RESULTS = {"ACCEPTED", "REJECTED", "DOCTOR_CHECKING", "NO_ANSWER"}
 _RENAME = {"cpr": "cprInProgress"}   # server PatientRecord 필드명
@@ -43,7 +41,7 @@ def extract_response(r: ExtractResult) -> dict[str, Any]:
     """POST /extract 응답 (server ExtractResponse)."""
     p = r.patient
     return {
-        "ktasLevel": KTAS.get(p.severity or "", 2),
+        "ktasLevel": p.ktas or ktas_level(p),
         "category": CATEGORY.get(p.emergency_type or "", "OTHER"),
         "warnings": r.warnings,
         "items": {_camel(k): v for k, v in p.to_dict().items()},
@@ -65,9 +63,10 @@ def patient_from_script(script: dict[str, Any]) -> Patient:
         d.update({_snake(k): v for k, v in vitals.items()})
     p = Patient.from_dict(d)
     ktas = script.get("ktasLevel")
-    # KTAS 4·5는 경증, 값이 없거나 이상하면 낮춰 잡지 않도록 중증
-    p.severity = next((s for s, k in KTAS.items() if k == ktas),
-                      Severity.MILD.value if ktas in (4, 5) else Severity.SEVERE.value)
+    ktas = ktas if type(ktas) is int else None     # 목록이 오면 dict 조회가 TypeError, true는 1로 읽힘
+    # KTAS 3~5는 경증, 값이 없거나 이상하면 낮춰 잡지 않도록 중증
+    p.ktas = ktas if ktas in (1, 2, 3, 4, 5) else None
+    p.severity = SEVERITY_BY_KTAS.get(ktas, Severity.MILD.value if p.ktas else Severity.SEVERE.value)
     p.emergency_type = next((t for t, c in CATEGORY.items() if c == script.get("category")), None)
     return p
 

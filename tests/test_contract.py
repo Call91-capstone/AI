@@ -35,7 +35,40 @@ class TestExtractResponse(unittest.TestCase):
         for text in ["", "환자 있음", "교통사고 다리 골절 출혈 심함", "가슴 통증 식은땀", "말이 어눌하고 한쪽 마비"]:
             r = extract_response(extract(text, use_llm=False))
             self.assertIn(r["category"], CATEGORIES, text)
-            self.assertIn(r["ktasLevel"], (1, 2, 3), text)
+            self.assertIn(r["ktasLevel"], (1, 2, 3, 4, 5), text)
+
+    def test_ktas_five_levels(self):
+        # 구급대원은 KTAS를 말하지 않는다: 내용으로 1 소생 ~ 5 비응급을 정하고, 정보가 모자라면 3 아래로 낮추지 않는다
+        cases = {
+            "70대 남자 의식 없고 CPR 5분째": 1,
+            "교통사고 의식 없음 혈압 70에 40": 1,
+            "65세 남자 흉통 30분째": 2,
+            "교통사고 다리 골절 출혈 심함": 2,
+            "30세 남자 열남 의식 명료 혈압 130에 80 맥박 120": 3,
+            "환자 있음": 3,
+            # 아래는 사용자가 준 공식 표의 대표 증상
+            "50대 남자 무호흡": 1,
+            "뇌출혈 의심 두통 구토": 2,
+            "20대 호흡곤란 의식 명료 혈압 120에 80 맥박 80 산소포화도 93": 3,   # 호흡곤란(90 이상)
+            "60세 여자 출혈을 동반한 설사, 의식 명료, 혈압 120에 80": 3,
+            "30세 남자 장염, 38.5도 발열, 의식 명료, 혈압 120에 80": 4,
+            "40세 여자 요로감염 복통, 의식 명료, 혈압 120에 80": 4,
+            "25세 남자 감기 증상, 의식 명료, 혈압 120에 80": 5,
+            "30세 남자 손가락 열상, 의식 명료, 혈압 120에 80": 5,
+            # 정보가 모자라거나 부정이면 낮추지 않는다
+            "25세 남자 감기 증상, 의식 명료": 3,                               # 혈압 모름
+            "감기 아니고 기침, 의식 명료, 혈압 120에 80": 4,
+        }
+        for text, level in cases.items():
+            r = extract_response(extract(text, use_llm=False))
+            self.assertEqual(r["ktasLevel"], level, text)
+            self.assertEqual(r["items"]["severity"], {1: "최중증", 2: "중증"}.get(level, "경증"), text)
+
+    def test_ktas_updates_on_follow_up(self):
+        # 되묻기 답으로 활력징후가 나빠지면 등급도 올라간다
+        first = extract("40세 남자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", use_llm=False).patient
+        self.assertEqual(first.ktas, 4)
+        self.assertEqual(extract("혈압 70에 40", base=first, use_llm=False).patient.ktas, 1)
 
 
 class TestAudioEval(unittest.TestCase):
@@ -68,7 +101,12 @@ class TestScript(unittest.TestCase):
     def test_bad_vitals_and_unknown_keys_ignored(self):
         p = patient_from_script({"ktasLevel": 9, "vitalSigns": "{깨진", "unknownField": 1})
         self.assertEqual(p.severity, "중증")
+        self.assertEqual(patient_from_script({"ktasLevel": 3}).severity, "경증")
         self.assertEqual(patient_from_script({"ktasLevel": 4}).severity, "경증")
+        self.assertEqual(patient_from_script({"ktasLevel": 5}).ktas, 5)
+        for bad in (True, [1], "1"):      # 이상한 값은 낮춰 잡지 않도록 중증
+            self.assertEqual((patient_from_script({"ktasLevel": bad}).ktas,
+                              patient_from_script({"ktasLevel": bad}).severity), (None, "중증"), bad)
 
 
 class TestCallFlow(unittest.TestCase):

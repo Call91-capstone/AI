@@ -220,7 +220,8 @@ class TestDispatcher(unittest.TestCase):
             self.assertEqual(classify_confirm(text).status, status, text)
 
     def test_mild_sequential(self):
-        p = extract("30세 여자 의식 명료 복통", now=NOW).patient
+        p = extract("30세 여자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", now=NOW).patient   # KTAS 4
+        self.assertEqual(p.severity, "경증")
         d = Dispatcher("T2", p, _hospitals(3), SimulatedChannel())
         d.start(0)
         self.assertEqual([c.status for c in d.calls], ["발신 중", "대기", "대기"])

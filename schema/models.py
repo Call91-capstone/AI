@@ -53,7 +53,8 @@ class Patient:
     medications: list[str] = field(default_factory=list)
     surgery_history: list[str] = field(default_factory=list)
     emergency_type: Optional[str] = None      # EmergencyType 값
-    severity: Optional[str] = None            # Severity 값
+    severity: Optional[str] = None            # Severity 값 (KTAS에서 정함)
+    ktas: Optional[int] = None                # KTAS 1 소생 ~ 5 비응급 (AI 추정, 구급대원은 말하지 않음)
     onset_time: Optional[str] = None          # ISO8601 또는 "30분 전" 같은 원문
     # 상황별 추가 항목 (CLAUDE.md 6절)
     extra: dict[str, Any] = field(default_factory=dict)

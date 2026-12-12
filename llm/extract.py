@@ -317,16 +317,38 @@ def classify_emergency(p: Patient, text: str) -> None:
     else:
         p.emergency_type = p.emergency_type or EmergencyType.OTHER.value
 
-    if p.emergency_type in (EmergencyType.CARDIAC_ARREST.value, EmergencyType.MAJOR_TRAUMA.value):
-        p.severity = Severity.CRITICAL.value
-    elif (p.emergency_type in (EmergencyType.MI.value, EmergencyType.STROKE.value)
-          or p.consciousness in ("무반응", "통증반응")
-          or (p.gcs is not None and p.gcs <= 8)
-          or (p.spo2 is not None and p.spo2 < 90)
-          or _sys_bp(p) is not None and _sys_bp(p) < 90):
-        p.severity = Severity.SEVERE.value
-    else:
-        p.severity = Severity.MILD.value
+
+# KTAS 공식 표 (사용자 제공, 12/12): 3 응급 = 호흡곤란(산소포화도 90 이상)·출혈 동반 설사,
+# 4 준응급 = 38도 이상 발열 동반 장염·복통 동반 요로감염, 5 비응급 = 감기·장염·설사·열상
+_APNEA = re.compile(r"무호흡|호흡\s*(?:이\s*)?(?:정지|없)|숨\s*(?:을\s*)?(?:안|못)\s*쉬")
+_URGENT = re.compile(r"호흡\s*곤란|숨\s*(?:이\s*)?(?:차|참|가쁨)|출혈|혈변|토혈|피\s*(?:를|가)?\s*많이|경련|마비")
+_MINOR = re.compile(r"(?:감기|장염|설사|열상|찰과상|타박상|경미)(?!\s*(?:은|는|이|가)?\s*아니)")    # "감기 아니고 폐렴"은 제외
+_FEVER_OR_PAIN = re.compile(r"발열|고열|열\s*(?:이\s*)?(?:나|있|심|높)|(?:3[89]|4[0-2])(?:\.\d)?\s*도|통증|아프|복통")
+# 대본 첫마디 중증도: 1 최중증, 2 중증, 3~5 경증 (이전과 같음)
+# shortcut: KTAS 3 응급(정보 부족 포함)도 간호사에게 "경증"으로 말한다, 팀이 3을 어떻게 부를지 정하면 바꾼다
+SEVERITY_BY_KTAS = {1: Severity.CRITICAL.value, 2: Severity.SEVERE.value}
+
+
+def ktas_level(p: Patient, text: str = "") -> int:
+    """KTAS 1 소생 ~ 5 비응급. 의식 명료·혈압 정상을 알고 호흡곤란·출혈 같은 말이 없을 때만 4·5, 아니면 3 이상.
+
+    shortcut: 공식 표의 단계 정의·대표 증상과 활력징후만 반영, 주증상별 세부 기준표를 받으면 교체
+    """
+    sbp = _sys_bp(p)
+    said = f"{p.chief_complaint or ''} {text}"
+    if (p.cpr or _APNEA.search(said) or p.emergency_type == EmergencyType.CARDIAC_ARREST.value or p.consciousness == "무반응"
+            or (p.gcs is not None and p.gcs <= 9)
+            or (sbp is not None and sbp < 90) or (p.spo2 is not None and p.spo2 < 90)):   # 쇼크·심한 호흡곤란
+        return 1
+    if (p.emergency_type != EmergencyType.OTHER.value or p.consciousness in ("언어반응", "통증반응")
+            or (p.gcs is not None and p.gcs <= 13)
+            or (p.pulse is not None and not 40 <= p.pulse < 130)):
+        return 2
+    if (p.consciousness != "명료" or sbp is None or sbp >= 200 or _URGENT.search(said)
+            or (p.spo2 is not None and p.spo2 < 95) or (p.pulse is not None and not 50 <= p.pulse < 110)):
+        return 3
+    # 감기·장염도 38도 이상 발열이나 통증이 같이 있으면 4
+    return 5 if _MINOR.search(said) and not _FEVER_OR_PAIN.search(said) else 4
 
 
 def _sys_bp(p: Patient) -> Optional[int]:
@@ -445,6 +467,8 @@ def extract(text: str, base: Optional[Patient] = None, use_llm: bool = True,
     # 첫 발화에서 분류, 되묻기 답변에서는 기존 분류가 '기타'일 때만 다시 분류
     if base is None or base.emergency_type in (None, EmergencyType.OTHER.value):
         classify_emergency(p, text)
+    p.ktas = ktas_level(p, text)     # 되묻기로 활력징후가 늘면 다시 계산
+    p.severity = SEVERITY_BY_KTAS.get(p.ktas, Severity.MILD.value)
     missing, questions = find_missing(p)
     return ExtractResult(p, missing, questions, sanity_check(p))
 
