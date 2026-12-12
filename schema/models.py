@@ -31,6 +31,7 @@ class CallStatus(str, Enum):
     ACCEPTED = "수락"
     REJECTED = "거절"
     DOCTOR_CHECKING = "의사 확인 중"
+    CONFIRMING = "수락 확인 중"   # 수락 같은 말 → "네/아니요"로 다시 묻는 중 (server에는 알리지 않음)
     NO_ANSWER = "무응답"
     CANCELLED = "취소"
     DIRECT = "직접 전화"     # 구급대원이 직접 통화 → AI 발신 중단
@@ -52,7 +53,8 @@ class Patient:
     medications: list[str] = field(default_factory=list)
     surgery_history: list[str] = field(default_factory=list)
     emergency_type: Optional[str] = None      # EmergencyType 값
-    severity: Optional[str] = None            # Severity 값
+    severity: Optional[str] = None            # Severity 값 (KTAS에서 정함)
+    ktas: Optional[int] = None                # KTAS 1 소생 ~ 5 비응급 (AI 추정, 구급대원은 말하지 않음)
     onset_time: Optional[str] = None          # ISO8601 또는 "30분 전" 같은 원문
     # 상황별 추가 항목 (CLAUDE.md 6절)
     extra: dict[str, Any] = field(default_factory=dict)

@@ -17,8 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from llm.classify import classify
-from llm.script import CANCEL_OPENING, build_script, build_sms
+from llm.classify import classify, classify_confirm
+from llm.script import CANCEL_OPENING, CONFIRM_QUESTION, build_script, build_sms
 from schema import CallResult, CallStatus, Hospital, Patient, Severity
 
 from .channel import PhoneChannel
@@ -40,7 +40,8 @@ POLICIES = {
 MAX_CONCURRENT = 5             # 동시에 진행 중인 통화(발신 중 + 의사 확인 중) 최대 수 (중간발표 5곳 동시 호출 기준)
 RING_TIMEOUT_SEC = 40          # 발신 후 응답 없으면 무응답
 DOCTOR_CALLBACK_SEC = 180      # 의사 확인 콜백 제한 시간
-ACTIVE = {CallStatus.DIALING.value, CallStatus.DOCTOR_CHECKING.value}
+CONFIRM_TIMEOUT_SEC = 20       # 확정 질문("네/아니요") 대답 제한 시간
+ACTIVE = {CallStatus.DIALING.value, CallStatus.DOCTOR_CHECKING.value, CallStatus.CONFIRMING.value}
 FINAL = {CallStatus.REJECTED.value, CallStatus.NO_ANSWER.value, CallStatus.CANCELLED.value}
 
 
@@ -58,7 +59,7 @@ class HospitalCall:
             hospital_id=self.hospital.hospital_id,
             status=self.status,
             reject_reason=self.reject_reason,
-            transcript=self.transcripts[-1] if self.transcripts else None,
+            transcript=" / ".join(self.transcripts) or None,   # 첫 대답과 확정 대답 모두 (분쟁 시 근거)
             elapsed_sec=round(now - self.started_at, 1) if self.started_at is not None else None,
         )
 
@@ -140,45 +141,59 @@ class Dispatcher:
         self.started_at = now
         self._dial_next(self.policy.first, now)
 
+    def _answer(self, c: HospitalCall, text: Optional[str], now: float) -> bool:
+        """응답 하나 처리. 확정 질문에 '네'라고 하면 True (확정은 호출한 쪽에서).
+
+        수락 같은 첫 대답은 바로 확정하지 않고 "네/아니요"로 다시 묻는다: 규칙·LLM의 수락 오판을 막는다.
+        """
+        if text:
+            c.transcripts.append(text)
+        if c.status == CallStatus.CONFIRMING.value:
+            r = classify_confirm(text)
+            if r.status == CallStatus.ACCEPTED.value:
+                return True
+            self._set(c, r.status, now, r.reject_reason)
+            return False
+        r = classify(text)
+        if r.status == CallStatus.ACCEPTED.value:
+            try:
+                self.channel.dial(self.incident_id, c.hospital, CONFIRM_QUESTION)
+            except Exception as e:   # 질문을 못 보냈으면 확정 대기하지 않고 구급대원 확인 대상으로
+                print(f"[확정 질문 실패] {self.incident_id} {c.hospital.hospital_id}: {e}")
+                self._set(c, CallStatus.DOCTOR_CHECKING.value, now)
+                return False
+            self._set(c, CallStatus.CONFIRMING.value, now)
+        else:
+            self._set(c, r.status, now, r.reject_reason)
+        return False
+
     def on_response(self, hospital_id: str, text: Optional[str], now: Optional[float] = None) -> CallResult:
         """간호사 응답(STT 결과 텍스트) 처리."""
         now = now if now is not None else time.time()
         c = self._get(hospital_id)
         if self.confirmed or c.status not in ACTIVE:
             return c.result(now)      # 이미 끝난 통화의 늦은 응답은 무시
-        if text:
-            c.transcripts.append(text)
-        r = classify(text)
-        self._set(c, r.status, now, r.reject_reason)
-        if r.status == CallStatus.ACCEPTED.value:
+        if self._answer(c, text, now):
+            self._set(c, CallStatus.ACCEPTED.value, now)
             self._confirm(c, now)
         else:
             self.tick(now)
         return c.result(now)
 
     def on_responses(self, items: list[tuple[str, Optional[str]]], now: Optional[float] = None) -> None:
-        """같은 시점에 들어온 여러 응답: 수락이 둘 이상이면 도착 예상 시간이 짧은 곳으로 확정."""
+        """같은 시점에 들어온 여러 응답: 확정 질문에 '네'가 둘 이상이면 도착 예상 시간이 짧은 곳으로 확정."""
         now = now if now is not None else time.time()
-        accepted = []
+        yes = []
         for hid, text in items:
             c = self._get(hid)
             if self.confirmed or c.status not in ACTIVE:
                 continue
-            if text:
-                c.transcripts.append(text)
-            r = classify(text)
-            if r.status == CallStatus.ACCEPTED.value:
-                accepted.append(c)
-                c.status = CallStatus.ACCEPTED.value
-            else:
-                self._set(c, r.status, now, r.reject_reason)
-        if accepted:
-            best = min(accepted, key=lambda c: c.hospital.eta_min if c.hospital.eta_min is not None else 1e9)
-            for c in accepted:
-                if c is not best:
-                    c.status = CallStatus.DIALING.value   # _confirm에서 취소 처리됨
+            if self._answer(c, text, now):
+                yes.append(c)
+        if yes:
+            best = min(yes, key=lambda c: c.hospital.eta_min if c.hospital.eta_min is not None else 1e9)
             self._set(best, CallStatus.ACCEPTED.value, now)
-            self._confirm(best, now)
+            self._confirm(best, now)          # 나머지 '네'는 수락 확인 중(ACTIVE)이라 여기서 취소됨
         else:
             self.tick(now)
 
@@ -194,6 +209,9 @@ class Dispatcher:
             elif c.status == CallStatus.DOCTOR_CHECKING.value and c.updated_at is not None \
                     and now - c.updated_at >= DOCTOR_CALLBACK_SEC:
                 self._set(c, CallStatus.NO_ANSWER.value, now, "의사 확인 콜백 시간 초과")
+            elif c.status == CallStatus.CONFIRMING.value and c.updated_at is not None \
+                    and now - c.updated_at >= CONFIRM_TIMEOUT_SEC:
+                self._set(c, CallStatus.DOCTOR_CHECKING.value, now)   # 확정 대답 없음 → 확정하지 않음
         p = self.policy
         if not self._active():
             # 걸어 둔 곳이 전부 거절·무응답 → 기다리지 않고 남은 병원에 최대 5곳까지 한 번에
@@ -206,7 +224,7 @@ class Dispatcher:
         """구급대원이 '직접 전화' 누름 → 해당 병원 AI 통화 즉시 중단."""
         now = now if now is not None else time.time()
         c = self._get(hospital_id)
-        if c.status == CallStatus.DIALING.value:
+        if c.status in (CallStatus.DIALING.value, CallStatus.CONFIRMING.value):
             self.channel.hang_up(self.incident_id, c.hospital)
         if c.started_at is None:
             c.started_at = now

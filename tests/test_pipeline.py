@@ -12,7 +12,7 @@ os.environ.pop("LLM_BASE_URL", None)          # 규칙 기반만 테스트
 os.environ["ALLOWED_PHONES"] = "sim:"
 
 from call import Dispatcher, SimulatedChannel  # noqa: E402
-from llm.classify import classify  # noqa: E402
+from llm.classify import classify, classify_confirm  # noqa: E402
 from llm.extract import extract  # noqa: E402
 from llm.korean_num import normalize_numbers  # noqa: E402
 from llm.script import OPENING, build_script  # noqa: E402
@@ -84,6 +84,30 @@ class TestScriptAndClassify(unittest.TestCase):
             r = classify(text, use_llm=False)
             self.assertEqual((r.status, r.reject_reason), (status, reason), text)
 
+    def test_llm_bad_values_dropped(self):
+        from unittest import mock
+        bad = {"age": "70세", "blood_pressure": "null/80", "pulse": True, "sex": "남", "cpr": True,
+               "medications": ["와파린", None], "emergency_type": "심장마비", "unknown": 1}
+        client = mock.Mock(chat_json=mock.Mock(return_value=bad))
+        with mock.patch.object(sys.modules["llm.extract"], "get_client", return_value=client):
+            p = extract("환자 있음", now=NOW).patient
+        self.assertEqual((p.age, p.blood_pressure, p.pulse, p.sex), (None, None, None, None))
+        self.assertEqual((p.cpr, p.medications), (True, ["와파린"]))
+
+    def test_llm_fills_only_gaps(self):
+        from unittest import mock
+        llm = {"blood_pressure": "90/60", "pulse": 80, "medications": ["와파린", "아스피린"]}
+        client = mock.Mock(chat_json=mock.Mock(return_value=llm))
+        with mock.patch.object(sys.modules["llm.extract"], "get_client", return_value=client):
+            r = extract("70세 남자 혈압 900에 60 와파린 복용", now=NOW)
+        self.assertEqual((r.patient.blood_pressure, r.patient.pulse), ("900/60", 80))   # 규칙 값 유지
+        self.assertEqual(r.patient.medications, ["와파린", "아스피린"])                 # 목록은 합침
+        self.assertTrue(r.warnings)                                                    # 재확인 경고 유지
+
+    def test_classify_repeated_words_do_not_hang(self):
+        for word in ("네", "네 ", "  가능합니다", "지금 "):   # STT가 같은 말을 반복 출력해도 멈추면 안 됨
+            self.assertNotEqual(classify(word * 300 + "음", use_llm=False).status, "수락")
+
 
 def _hospitals(n):
     return [Hospital(f"H{i:03d}", f"병원{i}", f"sim:{i}", eta_min=5 + i) for i in range(1, n + 1)]
@@ -108,6 +132,10 @@ class TestDispatcher(unittest.TestCase):
         d.tick(30)                                                   # 30초 → +2곳
         self.assertEqual(self.statuses()[3:6], ["발신 중", "발신 중", "대기"])
         d.on_response("H004", "네 받을게요 오세요", 35)
+        self.assertIsNone(d.confirmed)                               # 바로 확정하지 않고 다시 묻는다
+        self.assertEqual(self.statuses()[3], "수락 확인 중")
+        self.assertIn("'네' 또는 '아니요'", d.channel.pop("H004")[-1]["script"])
+        d.on_response("H004", "네", 38)
         self.assertEqual(d.confirmed, "H004")
         self.assertEqual(self.statuses(), ["거절", "취소", "취소", "수락", "취소", "취소", "취소"])
         self.assertEqual(d.on_response("H003", "가능합니다", 40).status, "취소")   # 늦은 응답 무시
@@ -159,10 +187,53 @@ class TestDispatcher(unittest.TestCase):
         d = self.d
         d.start(0)
         d.on_responses([("H003", "네 오세요"), ("H002", "받을게요")], 10)
+        self.assertIsNone(d.confirmed)
+        d.on_responses([("H003", "네"), ("H002", "네 맞습니다")], 15)
         self.assertEqual(d.confirmed, "H002")                        # eta 7 < 8
+        self.assertEqual(self.statuses()[2], "취소")
+
+    def test_confirm_answers(self):
+        d = self.d
+        d.start(0)
+        for hid in ("H001", "H002", "H003"):
+            d.on_response(hid, "수용 가능합니다", 5)
+        d.on_response("H001", "아니요", 8)
+        d.on_response("H002", "음 그게요", 8)                          # 애매 → 확정하지 않음
+        d.tick(26)                                                   # H003 확정 대답 없이 20초
+        self.assertEqual(self.statuses()[:3], ["거절", "의사 확인 중", "의사 확인 중"])
+        self.assertIsNone(d.confirmed)
+        self.assertEqual(d.calls[0].result(8).transcript, "수용 가능합니다 / 아니요")
+
+    def test_confirm_question_dial_failure(self):
+        d = self.d
+        d.start(0)
+        d.channel.dial = lambda *a: (_ for _ in ()).throw(RuntimeError("TTS 오류"))
+        d.on_response("H001", "수용 가능합니다", 5)
+        self.assertEqual(self.statuses()[0], "의사 확인 중")
+
+    def test_classify_confirm(self):
+        for text, status in [("네", "수락"), ("네 맞습니다", "수락"), ("예, 확정해 주세요", "수락"),
+                             ("아니요", "거절"), ("아뇨 안 돼요", "거절"), ("아직이요", "의사 확인 중"),
+                             ("잠깐만요", "의사 확인 중"), ("네 근데 잠깐만요", "의사 확인 중"),
+                             ("", "의사 확인 중"), (None, "의사 확인 중"), ("음", "의사 확인 중"),
+                             ("네 아니 맞아요", "의사 확인 중"), ("네?", "의사 확인 중")]:
+            self.assertEqual(classify_confirm(text).status, status, text)
+
+    def test_stt_mishearing_fixes(self):
+        # 녹음 측정에서 나온 음성 인식 오인식을 받아 준다
+        p = extract("중증회상 70대 남자 CPR 8문제, 의식은 명령합니다, 제세동은 안 하고 있습니다", now=NOW).patient
+        self.assertEqual((p.cpr_minutes, p.consciousness, p.extra.get("defibrillation")), (8, "명료", False))
+        for text in ("GCS 14 문제 없음", "혈압 90 문제", "혈압 120에 80, 2번째 쇼크 시행", "68세 여자 경련 3번째"):
+            p = extract(text, now=NOW).patient                         # 시간 말이 없으면 바꾸지 않는다
+            self.assertEqual((p.onset_time, p.cpr_minutes), (None, None), text)
+        self.assertEqual(extract("가슴 압박 12번째 진행 중", now=NOW).patient.cpr_minutes, 12)
+        self.assertEqual(extract("혈압, 210-120, 맥박 80", now=NOW).patient.blood_pressure, "210/120")
+        self.assertIsNone(extract("12-10 사고, 맥박 80", now=NOW).patient.blood_pressure)
+        self.assertEqual(extract("통증 40분제 흉보통증", now=NOW).patient.onset_time[:16], "2026-11-09T18:45")   # 19:25 - 40분
 
     def test_mild_sequential(self):
-        p = extract("30세 여자 의식 명료 복통", now=NOW).patient
+        p = extract("30세 여자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", now=NOW).patient   # KTAS 4
+        self.assertEqual(p.severity, "경증")
         d = Dispatcher("T2", p, _hospitals(3), SimulatedChannel())
         d.start(0)
         self.assertEqual([c.status for c in d.calls], ["발신 중", "대기", "대기"])

@@ -12,7 +12,9 @@
   - onset_min_ago: 기준 시각(19:25) 대비 발생 몇 분 전인지 (±1분 허용)
   - extra.<키>: extra 값. "present" = 값이 있기만 하면 정답, 문자열은 포함 여부
   - warning: true = 이상값 경고가 하나 이상 있어야 정답
-나중에 같은 대본을 녹음해 STT 결과 텍스트로 돌리면 소음 조건별 비교가 된다 (--text-file 확장 예정).
+녹음 측정: python tests/eval_extract.py --holdout --audio tests/audio/quiet
+  폴더 안의 <대본 id>.wav (예: H01.wav)가 있는 대본만, 음성 인식(STT_BACKEND) 결과 글자로 측정한다.
+  소음 조건별로 폴더를 나눠 같은 명령을 돌리면 조건별 비교가 된다. 녹음 목록: tests/data/recording_list.md
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from config import load_env  # noqa: E402
 from llm.extract import extract  # noqa: E402
 
 NOW = datetime(2026, 11, 9, 19, 25, tzinfo=timezone(timedelta(hours=9)))
@@ -122,18 +125,50 @@ def report(cases, per_field, per_type, fails, case_perfect, show_fails=False) ->
     return md
 
 
+def transcribe_cases(cases: list[dict], folder: str) -> list[dict]:
+    """<id>.wav가 있는 대본만 골라 text를 음성 인식 결과로 바꾼다."""
+    from llm.extract import STT_HINTS
+    from stt import get_stt
+
+    stt, out = get_stt(), []
+    for c in cases:
+        path = os.path.join(folder, f"{c['id']}.wav")
+        if os.path.exists(path):
+            try:
+                with open(path, "rb") as f:
+                    out.append({**c, "original": c["text"], "text": stt.transcribe(f.read(), hints=STT_HINTS)})
+            except Exception as e:   # 깨진 파일 하나 때문에 전체 측정이 멈추지 않게
+                print(f"[건너뜀] {path}: {type(e).__name__}: {e}", file=sys.stderr)
+    if not out:
+        sys.exit(f"{folder}에 <대본 id>.wav 파일이 없습니다")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fails", action="store_true")
     ap.add_argument("--llm", action="store_true")
+    ap.add_argument("--audio", metavar="DIR", help="녹음 폴더 (<id>.wav). .env의 STT 설정으로 인식")
     ap.add_argument("--holdout", action="store_true",
                     help="검증용 대본(규칙 수정에 쓰지 않은 것)으로 측정")
     args = ap.parse_args()
+    load_env()   # STT·LLM 설정
     if not args.llm:
         os.environ.pop("LLM_BASE_URL", None)
+    if args.audio and os.getenv("STT_BACKEND", "text") == "text":
+        sys.exit("STT_BACKEND=text 입니다. .env에서 STT_BACKEND=whisper로 바꿔 주세요")
     data = HOLDOUT if args.holdout else DATA
-    md = report(*evaluate(use_llm=args.llm, cases=load_cases(data)), show_fails=args.fails)
+    cases = load_cases(data)
+    total = len(cases)
+    if args.audio:
+        cases = transcribe_cases(cases, args.audio)
+    md = report(*evaluate(use_llm=args.llm, cases=cases), show_fails=args.fails)
     out = OUT.replace("latest", "holdout") if args.holdout else OUT
+    if args.audio:
+        md += f"\n## 음성 인식 결과 (녹음 {len(cases)}/{total}개, 원문 → 인식)\n\n" + "\n".join(
+            f"- `{c['id']}` {c['original']} → **{c['text']}**" for c in cases)
+        name = ("holdout_" if args.holdout else "") + os.path.basename(os.path.normpath(args.audio))
+        out = os.path.join(ROOT, "tests", "results", f"extract_audio_{name}.md")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write(md)

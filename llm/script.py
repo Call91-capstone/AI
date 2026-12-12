@@ -13,6 +13,7 @@ from typing import Optional
 from schema import Patient
 
 OPENING = "119 구급대 응급환자 수용 문의입니다."
+CONFIRM_QUESTION = "수용하시는 것으로 확정해도 될까요? '네' 또는 '아니요'로만 답해 주세요."
 CANCEL_OPENING = "119 구급대입니다. 앞서 문의드린 환자는 다른 병원으로 이송이 확정되어 수용 문의를 취소합니다. 감사합니다."
 
 _CONS_SPEECH = {"무반응": "의식 없음", "통증반응": "통증에만 반응", "언어반응": "부르면 반응", "명료": "의식 명료"}
@@ -27,7 +28,7 @@ def _age_sex(p: Patient) -> str:
 
 
 def _headline(p: Patient) -> str:
-    parts = [f"{p.severity or ''} {p.emergency_type or ''} 환자".strip()]
+    parts = [" ".join(x for x in (p.severity, p.emergency_type, "환자") if x)]
     parts.append(_age_sex(p))
     if p.cpr:
         parts.append(f"현재 심폐소생술 {p.cpr_minutes}분째" if p.cpr_minutes else "심폐소생술 중")

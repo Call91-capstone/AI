@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 from functools import lru_cache
 from typing import Optional, Protocol
 
@@ -32,6 +33,7 @@ class WhisperSTT:
 
         self.model = WhisperModel(model, device=device, compute_type="float16" if device == "cuda" else "int8")
         self.denoise = denoise
+        self.lock = threading.Lock()   # 모델 하나를 여러 요청이 동시에 쓰지 않게
 
     def transcribe(self, audio: bytes, hints: Optional[str] = None) -> str:
         from .denoise import load_audio, reduce_noise
@@ -39,10 +41,11 @@ class WhisperSTT:
         wav, sr = load_audio(audio)
         if self.denoise:
             wav = reduce_noise(wav, sr)
-        segments, _ = self.model.transcribe(
-            wav, language="ko", initial_prompt=hints, vad_filter=True, beam_size=5,
-        )
-        return " ".join(s.text.strip() for s in segments).strip()
+        with self.lock:
+            segments, _ = self.model.transcribe(
+                wav, language="ko", initial_prompt=hints, vad_filter=True, beam_size=5,
+            )
+            return " ".join(s.text.strip() for s in segments).strip()   # segments는 지연 생성이라 락 안에서 소비
 
 
 @lru_cache(maxsize=1)

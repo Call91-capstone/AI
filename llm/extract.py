@@ -92,8 +92,21 @@ def _corrected(m: re.Match, t: str, group: int = 1) -> int:
     return int(m.group(group))
 
 
+# 음성 인식이 자주 잘못 적는 말 (12/12 녹음 측정): "CPR 5분째" → "5번째·5문제·5분제", "의식 명료" → "의식 명령"
+_STT_FIXES = (
+    # 시간 말(CPR·가슴압박·통증·증상) 바로 뒤만: "GCS 14 문제 없음", "2번째 쇼크"에서 가짜 발생 시각이 생겼다
+    (re.compile(r"((?:CPR|심폐\s*소생술|가슴\s*압박|압박|통증|증상|흉통|두통)\s*(?:을|는|은|이|가|도)?\s*,?\s*)"
+                r"(\d{1,3})\s*(?:번째|문제|분제|분잠|분짜)"), r"\1\2분째"),
+    (re.compile(r"의식\s*(?:은\s*|이\s*)?명령"), "의식 명료"),
+    (re.compile(r"중증\s*회상"), "중증외상"),
+    (re.compile(r"흉보|형부(?=\s*(?:압박|통증|손상|외상|타박))"), "흉부"),
+)
+
+
 def _preprocess(text: str) -> str:
     text = normalize_numbers(text)
+    for pat, rep in _STT_FIXES:
+        text = pat.sub(rep, text)
     # "오 분" 처럼 단위 없는 한 자리 숫자 + 분/세/살
     single = {"일": "1", "이": "2", "삼": "3", "사": "4", "오": "5", "육": "6", "칠": "7", "팔": "8", "구": "9"}
     # "오 분", "팔점"(GCS) 처럼 단위 없는 한 자리 숫자 + 분/시간/점
@@ -148,6 +161,9 @@ def extract_rules(text: str, now: Optional[datetime] = None) -> Patient:
             p.cpr_minutes = _corrected(m, t)
 
     if m := _last(r"(?:혈압|BP)?\s*(\d{2,3})\s*(?:에|/|다시|over)\s*(\d{2,3})", t, re.I):
+        p.blood_pressure = f"{m.group(1)}/{m.group(2)}"
+    # 음성 인식(large-v3-turbo)은 "140에 85"를 "140-85"로 적는다. 날짜·번호와 헷갈리지 않게 '혈압' 바로 뒤만
+    elif m := _last(r"(?:혈압|BP)\s*(?:은|이|는)?\s*,?\s*(\d{2,3})\s*-\s*(\d{2,3})", t, re.I):
         p.blood_pressure = f"{m.group(1)}/{m.group(2)}"
     if m := _last(r"(?:맥박|심박수?|HR|펄스)\s*(\d{2,4})", t, re.I):
         p.pulse = _corrected(m, t)
@@ -251,7 +267,7 @@ def _symptom_duration(t: str) -> Optional[timedelta]:
     return None
 
 
-_NEG_AFTER = re.compile(r"\s*(?:은|는|이|가|도)?\s*(?:아직\s*)?(?:없|안\s*(?:됨|돼|했|함|갔|감|줌)|미회복|불가|"
+_NEG_AFTER = re.compile(r"\s*(?:은|는|이|가|도)?\s*(?:아직\s*)?(?:없|안\s*(?:됨|돼|되|했|함|하|해|갔|감|줌)|미회복|불가|"
                         r"미시행|미실시|무(?![가-힣])|(?:리듬\s*)?비적응|권고\s*(?:없|안))|"
                         r"\s*(?:은|는)?\s*아직(?=\s*[,.]|\s*$)")
 
@@ -317,16 +333,38 @@ def classify_emergency(p: Patient, text: str) -> None:
     else:
         p.emergency_type = p.emergency_type or EmergencyType.OTHER.value
 
-    if p.emergency_type in (EmergencyType.CARDIAC_ARREST.value, EmergencyType.MAJOR_TRAUMA.value):
-        p.severity = Severity.CRITICAL.value
-    elif (p.emergency_type in (EmergencyType.MI.value, EmergencyType.STROKE.value)
-          or p.consciousness in ("무반응", "통증반응")
-          or (p.gcs is not None and p.gcs <= 8)
-          or (p.spo2 is not None and p.spo2 < 90)
-          or _sys_bp(p) is not None and _sys_bp(p) < 90):
-        p.severity = Severity.SEVERE.value
-    else:
-        p.severity = Severity.MILD.value
+
+# KTAS 공식 표 (사용자 제공, 12/12): 3 응급 = 호흡곤란(산소포화도 90 이상)·출혈 동반 설사,
+# 4 준응급 = 38도 이상 발열 동반 장염·복통 동반 요로감염, 5 비응급 = 감기·장염·설사·열상
+_APNEA = re.compile(r"무호흡|호흡\s*(?:이\s*)?(?:정지|없)|숨\s*(?:을\s*)?(?:안|못)\s*쉬")
+_URGENT = re.compile(r"호흡\s*곤란|숨\s*(?:이\s*)?(?:차|참|가쁨)|출혈|혈변|토혈|피\s*(?:를|가)?\s*많이|경련|마비")
+_MINOR = re.compile(r"(?:감기|장염|설사|열상|찰과상|타박상|경미)(?!\s*(?:은|는|이|가)?\s*아니)")    # "감기 아니고 폐렴"은 제외
+_FEVER_OR_PAIN = re.compile(r"발열|고열|열\s*(?:이\s*)?(?:나|있|심|높)|(?:3[89]|4[0-2])(?:\.\d)?\s*도|통증|아프|복통")
+# 대본 첫마디 중증도: 1 최중증, 2 중증, 3~5 경증 (이전과 같음)
+# shortcut: KTAS 3 응급(정보 부족 포함)도 간호사에게 "경증"으로 말한다, 팀이 3을 어떻게 부를지 정하면 바꾼다
+SEVERITY_BY_KTAS = {1: Severity.CRITICAL.value, 2: Severity.SEVERE.value}
+
+
+def ktas_level(p: Patient, text: str = "") -> int:
+    """KTAS 1 소생 ~ 5 비응급. 의식 명료·혈압 정상을 알고 호흡곤란·출혈 같은 말이 없을 때만 4·5, 아니면 3 이상.
+
+    shortcut: 공식 표의 단계 정의·대표 증상과 활력징후만 반영, 주증상별 세부 기준표를 받으면 교체
+    """
+    sbp = _sys_bp(p)
+    said = f"{p.chief_complaint or ''} {text}"
+    if (p.cpr or _APNEA.search(said) or p.emergency_type == EmergencyType.CARDIAC_ARREST.value or p.consciousness == "무반응"
+            or (p.gcs is not None and p.gcs <= 9)
+            or (sbp is not None and sbp < 90) or (p.spo2 is not None and p.spo2 < 90)):   # 쇼크·심한 호흡곤란
+        return 1
+    if (p.emergency_type != EmergencyType.OTHER.value or p.consciousness in ("언어반응", "통증반응")
+            or (p.gcs is not None and p.gcs <= 13)
+            or (p.pulse is not None and not 40 <= p.pulse < 130)):
+        return 2
+    if (p.consciousness != "명료" or sbp is None or sbp >= 200 or _URGENT.search(said)
+            or (p.spo2 is not None and p.spo2 < 95) or (p.pulse is not None and not 50 <= p.pulse < 110)):
+        return 3
+    # 감기·장염도 38도 이상 발열이나 통증이 같이 있으면 4
+    return 5 if _MINOR.search(said) and not _FEVER_OR_PAIN.search(said) else 4
 
 
 def _sys_bp(p: Patient) -> Optional[int]:
@@ -342,8 +380,9 @@ def sanity_check(p: Patient) -> list[str]:
     w = []
     if p.age is not None and not 0 <= p.age <= 120:
         w.append(f"나이 {p.age}세가 맞나요?")
-    if p.blood_pressure and "/" in p.blood_pressure:
-        s, d = (int(x) for x in p.blood_pressure.split("/"))
+    bp = re.fullmatch(r"(\d+)/(\d+)", p.blood_pressure or "")
+    if bp:
+        s, d = int(bp.group(1)), int(bp.group(2))
         if not (30 <= s <= 300 and 10 <= d <= 200 and d < s):
             w.append(f"혈압 {p.blood_pressure}이 맞나요?")
     if p.pulse is not None and not 0 <= p.pulse <= 250:
@@ -382,6 +421,37 @@ emergency_type("심정지"|"중증외상"|"급성심근경색"|"뇌졸중"|"기�
 extra(object: witnessed, defibrillation, rosc, mechanism, injury_site, bleeding, ecg_abnormal, last_known_well, paralysis 중 언급된 것만)"""
 
 
+_LLM_TYPES = {
+    "age": int, "gcs": int, "cpr_minutes": int, "pulse": int, "spo2": int, "cpr": bool,
+    "chief_complaint": str, "medications": list, "surgery_history": list, "extra": dict,
+}
+_LLM_ENUMS = {
+    "sex": {"M", "F"},
+    "consciousness": {"명료", "언어반응", "통증반응", "무반응"},
+    "emergency_type": {t.value for t in EmergencyType},
+}
+
+
+def _clean_llm(data: dict) -> dict:
+    """LLM 출력에서 형식이 맞는 값만 남긴다. "null/80" 같은 값이 들어오면 추출 전체가 멈췄다."""
+    out = {}
+    for k, v in data.items():
+        if k in _LLM_ENUMS:
+            ok = v in _LLM_ENUMS[k]
+        elif k == "blood_pressure":
+            ok = isinstance(v, str) and re.fullmatch(r"\d{2,3}/\d{2,3}", v) is not None
+        elif k in _LLM_TYPES:
+            t = _LLM_TYPES[k]
+            ok = isinstance(v, t) and not (t is int and isinstance(v, bool))
+            if ok and t is list:
+                v = [x for x in v if isinstance(x, str)]
+        else:
+            ok = False
+        if ok:
+            out[k] = v
+    return out
+
+
 def _merge(base: Patient, new: Patient) -> Patient:
     """new에서 값이 있는 항목만 base에 덮어쓴다 (되묻기 답변 병합에도 사용)."""
     d = base.to_dict()
@@ -401,7 +471,11 @@ def extract(text: str, base: Optional[Patient] = None, use_llm: bool = True,
     if client is not None:
         try:
             data = client.chat_json(LLM_SYSTEM, text)
-            p = _merge(p, Patient.from_dict(data))
+            # 규칙 값 우선, LLM은 빈 항목만 채운다: LLM이 "혈압 900에 60"을 90/60으로 고쳐 재확인 경고를 없앴다
+            llm = Patient.from_dict(_clean_llm(data))
+            lists = {k: list(dict.fromkeys(getattr(p, k) + getattr(llm, k))) for k in ("medications", "surgery_history")}
+            p = _merge(llm, p)
+            p.medications, p.surgery_history = lists["medications"], lists["surgery_history"]   # 목록은 합친다
         except Exception as e:  # LLM 실패 시 규칙 결과로 계속 진행 (현장에서 멈추면 안 됨)
             p.extra["_llm_error"] = str(e)[:200]
     if base is not None:
@@ -409,11 +483,15 @@ def extract(text: str, base: Optional[Patient] = None, use_llm: bool = True,
     # 첫 발화에서 분류, 되묻기 답변에서는 기존 분류가 '기타'일 때만 다시 분류
     if base is None or base.emergency_type in (None, EmergencyType.OTHER.value):
         classify_emergency(p, text)
+    p.ktas = ktas_level(p, text)     # 되묻기로 활력징후가 늘면 다시 계산
+    p.severity = SEVERITY_BY_KTAS.get(p.ktas, Severity.MILD.value)
     missing, questions = find_missing(p)
     return ExtractResult(p, missing, questions, sanity_check(p))
 
 
 if __name__ == "__main__":
     import sys
+    from config import load_env
+    load_env()
     r = extract(" ".join(sys.argv[1:]) or "70대 남자 의식 없고 CPR 5분째, 혈압 구십에 육십, 와파린 복용")
     print(json.dumps(r.to_dict(), ensure_ascii=False, indent=2))

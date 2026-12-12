@@ -14,7 +14,11 @@ def load_audio(audio: bytes):
     import numpy as np
     import soundfile as sf
 
-    wav, sr = sf.read(io.BytesIO(audio), dtype="float32")
+    try:
+        wav, sr = sf.read(io.BytesIO(audio), dtype="float32")
+    except RuntimeError:   # soundfile은 WAV·FLAC 등만 읽는다: 아이폰 m4a·mp3는 faster-whisper에 든 디코더(PyAV)로
+        from faster_whisper import decode_audio
+        return decode_audio(io.BytesIO(audio), sampling_rate=TARGET_SR), TARGET_SR
     if wav.ndim > 1:
         wav = wav.mean(axis=1)
     if sr != TARGET_SR:
