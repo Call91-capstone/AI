@@ -219,6 +219,18 @@ class TestDispatcher(unittest.TestCase):
                              ("네 아니 맞아요", "의사 확인 중"), ("네?", "의사 확인 중")]:
             self.assertEqual(classify_confirm(text).status, status, text)
 
+    def test_stt_mishearing_fixes(self):
+        # 녹음 측정에서 나온 음성 인식 오인식을 받아 준다
+        p = extract("중증회상 70대 남자 CPR 8문제, 의식은 명령합니다, 제세동은 안 하고 있습니다", now=NOW).patient
+        self.assertEqual((p.cpr_minutes, p.consciousness, p.extra.get("defibrillation")), (8, "명료", False))
+        for text in ("GCS 14 문제 없음", "혈압 90 문제", "혈압 120에 80, 2번째 쇼크 시행", "68세 여자 경련 3번째"):
+            p = extract(text, now=NOW).patient                         # 시간 말이 없으면 바꾸지 않는다
+            self.assertEqual((p.onset_time, p.cpr_minutes), (None, None), text)
+        self.assertEqual(extract("가슴 압박 12번째 진행 중", now=NOW).patient.cpr_minutes, 12)
+        self.assertEqual(extract("혈압, 210-120, 맥박 80", now=NOW).patient.blood_pressure, "210/120")
+        self.assertIsNone(extract("12-10 사고, 맥박 80", now=NOW).patient.blood_pressure)
+        self.assertEqual(extract("통증 40분제 흉보통증", now=NOW).patient.onset_time[:16], "2026-11-09T18:45")   # 19:25 - 40분
+
     def test_mild_sequential(self):
         p = extract("30세 여자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", now=NOW).patient   # KTAS 4
         self.assertEqual(p.severity, "경증")

@@ -92,8 +92,21 @@ def _corrected(m: re.Match, t: str, group: int = 1) -> int:
     return int(m.group(group))
 
 
+# 음성 인식이 자주 잘못 적는 말 (12/12 녹음 측정): "CPR 5분째" → "5번째·5문제·5분제", "의식 명료" → "의식 명령"
+_STT_FIXES = (
+    # 시간 말(CPR·가슴압박·통증·증상) 바로 뒤만: "GCS 14 문제 없음", "2번째 쇼크"에서 가짜 발생 시각이 생겼다
+    (re.compile(r"((?:CPR|심폐\s*소생술|가슴\s*압박|압박|통증|증상|흉통|두통)\s*(?:을|는|은|이|가|도)?\s*,?\s*)"
+                r"(\d{1,3})\s*(?:번째|문제|분제|분잠|분짜)"), r"\1\2분째"),
+    (re.compile(r"의식\s*(?:은\s*|이\s*)?명령"), "의식 명료"),
+    (re.compile(r"중증\s*회상"), "중증외상"),
+    (re.compile(r"흉보|형부(?=\s*(?:압박|통증|손상|외상|타박))"), "흉부"),
+)
+
+
 def _preprocess(text: str) -> str:
     text = normalize_numbers(text)
+    for pat, rep in _STT_FIXES:
+        text = pat.sub(rep, text)
     # "오 분" 처럼 단위 없는 한 자리 숫자 + 분/세/살
     single = {"일": "1", "이": "2", "삼": "3", "사": "4", "오": "5", "육": "6", "칠": "7", "팔": "8", "구": "9"}
     # "오 분", "팔점"(GCS) 처럼 단위 없는 한 자리 숫자 + 분/시간/점
@@ -148,6 +161,9 @@ def extract_rules(text: str, now: Optional[datetime] = None) -> Patient:
             p.cpr_minutes = _corrected(m, t)
 
     if m := _last(r"(?:혈압|BP)?\s*(\d{2,3})\s*(?:에|/|다시|over)\s*(\d{2,3})", t, re.I):
+        p.blood_pressure = f"{m.group(1)}/{m.group(2)}"
+    # 음성 인식(large-v3-turbo)은 "140에 85"를 "140-85"로 적는다. 날짜·번호와 헷갈리지 않게 '혈압' 바로 뒤만
+    elif m := _last(r"(?:혈압|BP)\s*(?:은|이|는)?\s*,?\s*(\d{2,3})\s*-\s*(\d{2,3})", t, re.I):
         p.blood_pressure = f"{m.group(1)}/{m.group(2)}"
     if m := _last(r"(?:맥박|심박수?|HR|펄스)\s*(\d{2,4})", t, re.I):
         p.pulse = _corrected(m, t)
@@ -251,7 +267,7 @@ def _symptom_duration(t: str) -> Optional[timedelta]:
     return None
 
 
-_NEG_AFTER = re.compile(r"\s*(?:은|는|이|가|도)?\s*(?:아직\s*)?(?:없|안\s*(?:됨|돼|했|함|갔|감|줌)|미회복|불가|"
+_NEG_AFTER = re.compile(r"\s*(?:은|는|이|가|도)?\s*(?:아직\s*)?(?:없|안\s*(?:됨|돼|되|했|함|하|해|갔|감|줌)|미회복|불가|"
                         r"미시행|미실시|무(?![가-힣])|(?:리듬\s*)?비적응|권고\s*(?:없|안))|"
                         r"\s*(?:은|는)?\s*아직(?=\s*[,.]|\s*$)")
 
