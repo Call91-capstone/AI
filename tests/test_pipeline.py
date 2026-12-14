@@ -172,6 +172,7 @@ class TestDispatcher(unittest.TestCase):
         import pipeline
 
         for heard, want in [("다음 영상에서 만나요!", ""), ("시청해 주셔서 감사합니다.", ""),
+                            ("이 시각 세계였습니다.", ""), ("감사합니다.", ""), ("네 감사합니다", "네 감사합니다"),
                             ("네", "네"), ("영상 검사가 안 돼서 어렵습니다", "영상 검사가 안 돼서 어렵습니다")]:
             with mock.patch.object(pipeline, "get_stt") as stt:
                 stt.return_value.transcribe.return_value = heard

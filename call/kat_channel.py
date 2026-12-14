@@ -242,17 +242,22 @@ class KatChannel:
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="kat").start()
         self.agent = None
+        self.connecting = asyncio.Lock()   # 동시 발신 첫 통화: 연결 준비 전에 걸면 409 (12/14 세 통 중 한 통 실패)
 
     def _run(self, coro) -> None:
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
         fut.add_done_callback(lambda f: f.exception() and print(f"[실제 전화 오류] {f.exception()!r}"))
 
     async def _place(self, key: tuple[str, str], phone: str, script: str) -> None:
-        if self.agent is None:
-            from koreaaitel.agent import KATAgent  # 지연 import: KAT 를 안 쓰면 SDK 설치 불필요
+        async with self.connecting:
+            if self.agent is None:
+                from koreaaitel.agent import KATAgent  # 지연 import: KAT 를 안 쓰면 SDK 설치 불필요
 
-            self.agent = KATAgent(from_=_digits(os.environ["KAT_FROM"]),
-                                  session_factory=lambda: _CallSession(self), prewarm_enabled=False)
+                agent = KATAgent(from_=_digits(os.environ["KAT_FROM"]),
+                                 session_factory=lambda: _CallSession(self), prewarm_enabled=False)
+                await agent.connect()                       # 블로킹하지 않는다: 등록 완료는 따로 기다림
+                await asyncio.wait_for(agent._control_ws.wait_connected(), timeout=10)
+                self.agent = agent
         cs = await self.agent.call(phone, timeout=30)
         self.placed[cs.call_id] = (key, script)
         self.outgoing[key] = cs

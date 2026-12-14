@@ -25,7 +25,7 @@ from schema import CallResult, CallStatus, Hospital, Patient
 from stt import get_stt
 
 
-_HALLUCINATION = re.compile(r"다음\s*영상|영상\s*에서\s*만나|시청\s*(?:해|하)|구독|다음에\s*(?:또\s*)?만나요|(?:MBC|KBS|SBS)\s*뉴스")
+_HALLUCINATION = re.compile(r"다음\s*영상|영상\s*에서\s*만나|시청\s*(?:해|하)|구독|다음에\s*(?:또\s*)?만나요|(?:MBC|KBS|SBS)\s*뉴스|이\s*시각\s*세계|^\s*감사합니다[.!]?\s*$")
 
 _outbox: "queue.Queue[dict]" = queue.Queue()
 
