@@ -13,7 +13,8 @@ from typing import Optional
 from schema import Patient
 
 OPENING = "119 구급대 응급환자 수용 문의입니다."
-CONFIRM_QUESTION = "수용하시는 것으로 확정해도 될까요? '네' 또는 '아니요'로만 답해 주세요."
+# 12/14 실제 전화 시험: 4.9초 → 3.0초로 줄임 (사용자 결정)
+CONFIRM_QUESTION = "확정할까요? 네, 아니요로 답해 주세요."
 CANCEL_OPENING = "119 구급대입니다. 앞서 문의드린 환자는 다른 병원으로 이송이 확정되어 수용 문의를 취소합니다. 감사합니다."
 
 _CONS_SPEECH = {"무반응": "의식 없음", "통증반응": "통증에만 반응", "언어반응": "부르면 반응", "명료": "의식 명료"}

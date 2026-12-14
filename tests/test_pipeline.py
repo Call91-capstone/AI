@@ -15,7 +15,7 @@ from call import Dispatcher, SimulatedChannel  # noqa: E402
 from llm.classify import classify, classify_confirm  # noqa: E402
 from llm.extract import extract  # noqa: E402
 from llm.korean_num import normalize_numbers  # noqa: E402
-from llm.script import OPENING, build_script  # noqa: E402
+from llm.script import CONFIRM_QUESTION, OPENING, build_script  # noqa: E402
 from schema import Hospital  # noqa: E402
 
 NOW = datetime(2026, 11, 9, 19, 25, tzinfo=timezone(timedelta(hours=9)))
@@ -137,7 +137,7 @@ class TestDispatcher(unittest.TestCase):
         d.on_response("H004", "네 받을게요 오세요", 35)
         self.assertIsNone(d.confirmed)                               # 바로 확정하지 않고 다시 묻는다
         self.assertEqual(self.statuses()[3], "수락 확인 중")
-        self.assertIn("'네' 또는 '아니요'", d.channel.pop("H004")[-1]["script"])
+        self.assertEqual(d.channel.pop("H004")[-1]["script"], CONFIRM_QUESTION)
         d.on_response("H004", "네", 38)
         self.assertEqual(d.confirmed, "H004")
         self.assertEqual(self.statuses(), ["거절", "취소", "취소", "수락", "취소", "취소", "취소"])
