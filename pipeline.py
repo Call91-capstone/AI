@@ -121,8 +121,12 @@ class VoicePipeline:
             return self.incidents[incident_id].on_response(hospital_id, text, time.time())
 
     def respond_audio(self, incident_id: str, hospital_id: str, audio: bytes) -> CallResult:
-        text = get_stt().transcribe(audio, hints="수용, 가능, 불가, 병상, 당직, 의사 선생님 확인")
-        return self.respond_text(incident_id, hospital_id, text)
+        return self.respond_text(incident_id, hospital_id, self.transcribe_response(audio))
+
+    @staticmethod
+    def transcribe_response(audio: bytes) -> str:
+        # "네·아니요"는 힌트에 넣지 않는다: 조용한 구간에서 힌트 말을 지어내면 '네'가 잘못된 수락이 된다
+        return get_stt().transcribe(audio, hints="수용, 가능, 불가, 병상, 당직, 의사 선생님 확인")
 
     def tick_all(self) -> None:
         now = time.time()

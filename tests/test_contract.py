@@ -159,6 +159,16 @@ class TestCallFlow(unittest.TestCase):
         self.assertEqual(self.sent[1], {"callId": 12, "result": "ACCEPTED",
                                         "transcript": "수용 가능합니다 / 네", "recordingUrl": None})
 
+    def test_response_audio_uses_same_logic(self):
+        # 간호사 음성 대답: 인식한 글자로 글자 대답과 같은 처리 (STT는 가짜로)
+        self.start()
+        with mock.patch("pipeline.get_stt", return_value=mock.Mock(transcribe=mock.Mock(return_value="병상 없어요"))):
+            text = pipeline.VoicePipeline.transcribe_response(b"audio")
+        self.assertEqual(self.pipe.respond_call(12, text).status, "거절")
+        with mock.patch("pipeline.get_stt", return_value=mock.Mock(transcribe=mock.Mock(return_value=""))):
+            text = pipeline.VoicePipeline.transcribe_response(b"silence")
+        self.assertNotEqual(self.pipe.respond_call(12, text).status, "수락")   # 조용하면 수락이 아니다
+
     def test_llm_false_accept_needs_confirm(self):
         # LLM이 "병상 나는 대로 받을게요"를 수락으로 판단해도, 확정 질문에 '네'가 없으면 수락이 아니다
         self.start()

@@ -95,6 +95,10 @@ def classify_confirm(text: Optional[str]) -> ClassifyResult:
     t = " ".join((text or "").split())
     if t and _CONFIRM_YES.fullmatch(t):
         return ClassifyResult(CallStatus.ACCEPTED.value)
+    # 12/14 사용자 결정 (전화 음질 시험): 짧은 "네"를 Whisper가 "뇌·내"로 적음 → 그 한 글자만 있을 때 네.
+    # "네 수용 가능합니다"처럼 네로 시작해 수락 말만 있는 문장도 네 (부정어가 끼면 _ACCEPT_FULL이 문장 전체와 안 맞음)
+    if re.fullmatch(r"(?:뇌|내)[\s.,!]*", t) or (re.match(r"(?:네|예|넵)", t) and _ACCEPT_FULL.fullmatch(t)):
+        return ClassifyResult(CallStatus.ACCEPTED.value)
     if re.search(_CONFIRM_WAIT, t):
         return ClassifyResult(CallStatus.DOCTOR_CHECKING.value)
     if re.search(_CONFIRM_NO, t) and not re.match(r"(?:네|예|넵)", t):   # "네 아니 맞아요"는 거절로 확정하지 않음

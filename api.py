@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import time
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
@@ -94,6 +95,13 @@ def extract_for_server(body: ExtractRequest):
 @app.post("/extract/audio")
 async def extract_audio_for_server(request: Request):
     """본문: 구급대원 녹음 바이트(WAV 권장). 응답은 /extract와 같고 transcript(인식된 글자)가 더해진다."""
+    audio = await _read_audio(request)
+    # 음성 인식은 수 초 걸린다: 이벤트 루프(발신·시간 초과 처리)를 막지 않게 별도 스레드에서
+    text, r = await asyncio.to_thread(pipe.intake_audio, audio)
+    return {**extract_response(r), "transcript": text}
+
+
+async def _read_audio(request: Request) -> bytes:
     if os.getenv("STT_BACKEND", "text") == "text":
         raise HTTPException(503, "음성 인식이 꺼져 있습니다 (STT_BACKEND=text)")
     audio = await request.body()
@@ -103,9 +111,7 @@ async def extract_audio_for_server(request: Request):
         await asyncio.to_thread(load_audio, audio)   # m4a 디코딩은 느려 이벤트 루프를 막지 않게. 형식만 먼저 확인: 여기서 실패하면 보낸 쪽 문제(400), 이후 오류는 서버 문제(500)
     except Exception as e:
         raise HTTPException(400, f"음성을 읽을 수 없습니다 (WAV 권장): {type(e).__name__}")
-    # 음성 인식은 수 초 걸린다: 이벤트 루프(발신·시간 초과 처리)를 막지 않게 별도 스레드에서
-    text, r = await asyncio.to_thread(pipe.intake_audio, audio)
-    return {**extract_response(r), "transcript": text}
+    return audio
 
 
 @app.post("/call")
@@ -129,6 +135,21 @@ def call_response(call_id: int, body: CallResponse):
     if call_id not in pipe.calls:
         raise HTTPException(404, "callId 없음")
     return pipe.respond_call(call_id, body.text).to_dict()
+
+
+@app.post("/call/{call_id}/response/audio")
+async def call_response_audio(call_id: int, request: Request):
+    """본문: 간호사 대답 음성 바이트(전화 8kHz WAV 등). 인식한 글자로 /response와 같이 처리한다."""
+    if call_id not in pipe.calls:
+        raise HTTPException(404, "callId 없음")
+    audio = await _read_audio(request)
+    text = await asyncio.to_thread(pipe.transcribe_response, audio)
+    if not text:
+        # 알아들은 말이 없으면 상태를 바꾸지 않는다: 말하기 전 잡음 한 조각으로 무응답·확정 기회 상실이 되지 않게 (무응답은 시간 초과가 정함)
+        with pipe.lock:
+            return pipe.calls[call_id].calls[0].result(time.time()).to_dict()
+    # respond_call은 락을 잡고 LLM 분류·발신까지 할 수 있어 이벤트 루프 밖에서
+    return (await asyncio.to_thread(pipe.respond_call, call_id, text)).to_dict()
 
 
 # ---------- 입력: 구급대원 ----------

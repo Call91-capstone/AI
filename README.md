@@ -54,6 +54,7 @@ server(Spring) 연동은 아래 4개를 쓴다. 형식은 server 레포 README 6
 | POST | `/call` | `{callId, hospitalPhone, script}` → 발신. `ALLOWED_PHONES` 밖 번호는 400 |
 | POST | `/call/{callId}/cancel` | 발신 중단 (모르는 callId도 200) |
 | POST | `/call/{callId}/response` | `{text}` 간호사 응답 (시뮬레이션 폰은 `/sim/inbox/{hospitalPhone}`로 대본 수신) |
+| POST | `/call/{callId}/response/audio` | 간호사 대답 **음성** 바이트(전화 8kHz WAV 등) → 음성 인식 → `/response`와 같이 처리. 알아들은 말이 없으면 상태를 바꾸지 않음 |
 
 결과는 `SERVER_CALLBACK_URL`(`/internal/ai/call-result`)로 `{callId, result, transcript, recordingUrl}` POST.
 `result`는 `ACCEPTED | REJECTED | DOCTOR_CHECKING | CONFIRMING | NO_ANSWER`. `CONFIRMING`(수락 확인 중)은 수락 같은 대답에 "네/아니요"로 다시 묻는 중이라는 뜻이고, 확정은 그 뒤 `ACCEPTED`로 온다. 대답이 없으면 `DOCTOR_CHECKING`, "아니요"면 그 내용대로 온다. `ktasLevel`은 KTAS 1 소생 ~ 5 비응급을 AI가 내용으로 추정한 값이다 (구급대원은 등급을 말하지 않음). KTAS 공식 표(단계 정의·대표 증상)와 활력징후로 정하며, 의식 명료·혈압 정상을 알고 호흡곤란·출혈 같은 말이 없을 때만 4·5가 된다. 기준 표는 `Backend/docs/TOSS.md` 13-0-1.
