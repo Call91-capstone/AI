@@ -31,7 +31,7 @@ class CallStatus(str, Enum):
     ACCEPTED = "수락"
     REJECTED = "거절"
     DOCTOR_CHECKING = "의사 확인 중"
-    CONFIRMING = "수락 확인 중"   # 수락 같은 말 → "네/아니요"로 다시 묻는 중 (server에는 알리지 않음)
+    CONFIRMING = "수락 확인 중"   # 수락 같은 말 → "네/아니요"로 다시 묻는 중 (server에 CONFIRMING으로 알림, 확정은 ACCEPTED)
     NO_ANSWER = "무응답"
     CANCELLED = "취소"
     DIRECT = "직접 전화"     # 구급대원이 직접 통화 → AI 발신 중단

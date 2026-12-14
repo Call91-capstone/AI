@@ -19,7 +19,7 @@ CATEGORY = {
     EmergencyType.OTHER.value: "OTHER",
 }
 # server가 콜백으로 받는 4종. 발신 중·취소·직접 전화는 server가 먼저 정한 상태라 보내지 않는다
-CALLBACK_RESULTS = {"ACCEPTED", "REJECTED", "DOCTOR_CHECKING", "NO_ANSWER"}
+CALLBACK_RESULTS = {"ACCEPTED", "REJECTED", "DOCTOR_CHECKING", "CONFIRMING", "NO_ANSWER"}   # CONFIRMING: 앱에 "수락 확인 중" 표시 (12/14 결정)
 _RENAME = {"cpr": "cprInProgress"}   # server PatientRecord 필드명
 
 
