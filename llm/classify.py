@@ -66,6 +66,10 @@ def classify_rules(text: Optional[str]) -> Optional[ClassifyResult]:
     t = " ".join(text.split())     # 긴 공백에서 정규식이 느려지지 않게
     if _ACCEPT_FULL.fullmatch(t):     # 문장 전체 일치라 거절보다 먼저 봐도 안전 ("문제없어요 오세요")
         return ClassifyResult(CallStatus.ACCEPTED.value)
+    # "네"만 한 대답: 수락 같음으로 보고 확정 질문을 다시 한다 (확정은 classify_confirm 이 따로 판단).
+    # 12/14 실제 전화: '의사 확인 중'에서 "네"를 LLM이 무응답으로 판단해 받겠다는 병원을 놓침. "네?"(되묻기)는 제외
+    if _CONFIRM_YES.fullmatch(t) or re.fullmatch(r"(?:뇌|내)[\s.,!]*", t):
+        return ClassifyResult(CallStatus.ACCEPTED.value)
     if re.search(_REJECT, t):
         return ClassifyResult(CallStatus.REJECTED.value, _reject_reason(t))
     if re.search(_CHECKING, t):

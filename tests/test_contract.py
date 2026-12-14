@@ -215,7 +215,7 @@ class TestCallFlow(unittest.TestCase):
         broken = self.start(call_id=1)
         ok = self.start(call_id=2, phone="sim:2")
         broken.tick = mock.Mock(side_effect=RuntimeError("TTS 오류"))
-        ok.calls[0].started_at -= 41
+        ok.calls[0].updated_at -= 41
         self.pipe.tick_all()
         self.assertEqual([b["result"] for b in self.sent], ["NO_ANSWER"])
 

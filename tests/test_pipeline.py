@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -125,6 +126,56 @@ class TestDispatcher(unittest.TestCase):
 
     def statuses(self):
         return [c.status for c in self.d.calls]
+
+    def test_answered_restarts_ring_timeout(self):
+        d = self.d
+        d.start(0)
+        d.on_answered("H001", 25)                 # 실제 전화: 대본이 끝난 시점
+        d.tick(41)
+        self.assertEqual(self.statuses()[:3], ["발신 중", "무응답", "무응답"])
+        d.tick(65)
+        self.assertEqual(self.statuses()[0], "무응답")
+
+    def test_real_number_goes_to_real_channel(self):
+        class Fake:
+            def __init__(self):
+                self.calls = []
+
+            def dial(self, *a):
+                self.calls.append(a)
+
+            def hang_up(self, *a): ...
+            def send_sms(self, *a): ...
+
+        real = Fake()
+        hs = [Hospital("H001", "팀원폰", "010-0000-0000"), *_hospitals(2)[1:]]
+        with mock.patch.dict(os.environ, {"ALLOWED_PHONES": "sim:,01000000000"}):
+            Dispatcher("T2", self.p, hs, SimulatedChannel(real)).start(0)
+            for bad in ("0522507000", "010000000001"):   # 허용 목록 밖 / 앞자리만 같은 번호
+                with self.assertRaises(PermissionError):
+                    SimulatedChannel(real).dial("T3", Hospital("X", "병원", bad), "대본")
+        self.assertEqual([c[1].hospital_id for c in real.calls], ["H001"])
+
+    def test_bare_yes_reasks_confirm(self):
+        d = self.d
+        d.start(0)
+        d.on_response("H001", "선생님께 확인해보고 연락드릴게요", 5)    # 의사 확인 중
+        d.channel.pop("H001")
+        d.on_response("H001", "네", 20)                              # 12/14 실제 전화: 무응답이 되면 안 됨
+        self.assertEqual(self.statuses()[0], "수락 확인 중")
+        self.assertEqual(d.channel.pop("H001")[-1]["script"], CONFIRM_QUESTION)
+        d.on_response("H001", "뇌", 25)
+        self.assertEqual(d.confirmed, "H001")
+        self.assertEqual(classify("네?", use_llm=False).status, "의사 확인 중")   # 되묻기는 수락 아님
+
+    def test_whisper_hallucination_dropped(self):
+        import pipeline
+
+        for heard, want in [("다음 영상에서 만나요!", ""), ("시청해 주셔서 감사합니다.", ""),
+                            ("네", "네"), ("영상 검사가 안 돼서 어렵습니다", "영상 검사가 안 돼서 어렵습니다")]:
+            with mock.patch.object(pipeline, "get_stt") as stt:
+                stt.return_value.transcribe.return_value = heard
+                self.assertEqual(pipeline.VoicePipeline.transcribe_response(b""), want)
 
     def test_batches_and_accept(self):
         d = self.d

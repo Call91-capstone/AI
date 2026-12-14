@@ -1,0 +1,289 @@
+"""한국AI통신 실제 전화 채널 (12/14 실제 전화 시험 후 추가).
+
+- .env 에 KAT_API_KEY 가 있고, 병원 번호가 sim: 이 아닐 때만 쓴다 (SimulatedChannel 이 넘겨줌).
+- ⚠ ALLOWED_PHONES 에 있는 번호(팀원 폰)만 건다. 실제 병원 번호 금지.
+- SDK 는 별도 스레드의 asyncio 루프에서 돈다. Dispatcher 는 락을 잡은 채 dial() 을 부르므로
+  dial()·hang_up() 은 일을 예약만 하고 바로 돌아온다.
+- 간호사 대답은 0.6초 조용하면 끝으로 보고, 음성 그대로 pipeline 에 넘긴다 (STT·분류는 pipeline).
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import os
+import subprocess
+import tempfile
+import threading
+import time
+from functools import lru_cache
+from typing import Callable, Optional
+
+import logging
+
+import numpy as np
+import soundfile as sf
+
+from llm.script import CANCEL_OPENING, CONFIRM_QUESTION
+from schema import CallResult, CallStatus, Hospital
+from tts import get_tts
+
+logging.getLogger("koreaaitel").setLevel(logging.INFO)   # SDK 발신·연결 시점 기록 (원인 추적용)
+logging.basicConfig(format="%(asctime)s %(name)s %(message)s")
+MAX_CALL_SEC = 90          # 한 통화 최대 길이 (체험판 발신 10분 보호)
+END_SILENCE_SEC = 0.6
+PRE_ROLL_SEC = 0.3      # 이만큼 조용하면 대답 끝 (12/14 사용자 결정: 0.8 → 0.6)
+SPEECH_LEVEL = 300         # 말소리로 볼 평균 진폭 (PCM16). 12/14 휴대폰 1통으로 맞춤, 소음 많은 병원은 재조정
+CLOSING = {
+    CallStatus.ACCEPTED.value: "수용 확정되었습니다. 구급대가 곧 연락드리겠습니다. 감사합니다.",
+    CallStatus.DOCTOR_CHECKING.value: "알겠습니다. 확인되시면 말씀해 주세요.",
+}
+CLOSING_OTHER = "알겠습니다. 감사합니다."
+
+
+def _digits(phone: str) -> str:
+    return phone.replace("-", "").replace(" ", "")
+
+
+@lru_cache(maxsize=64)
+def phone_audio(text: str) -> bytes:
+    """텍스트 → 8kHz μ-law (전화망 형식)."""
+    from koreaaitel.agent._audio import pcm16_to_ulaw, resample_pcm16
+
+    tts = get_tts()
+    if tts.media_type == "audio/wav":
+        pcm, sr = sf.read(io.BytesIO(tts.synthesize(text)), dtype="int16")
+        if pcm.ndim > 1:
+            pcm = pcm[:, 0]
+        return pcm16_to_ulaw(resample_pcm16(pcm.tobytes(), from_rate=sr, to_rate=8000))
+    # shortcut: TTS_BACKEND=text 면 맥 기본 음성(say)으로 대신 읽는다. 맥 전용, H100 에서는 TTS_BACKEND=melo
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(["say", "-v", "Yuna", "-o", f"{d}/a.aiff", text], check=True)
+        subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@8000", "-c", "1", f"{d}/a.aiff", f"{d}/a.wav"], check=True)
+        pcm, _ = sf.read(f"{d}/a.wav", dtype="int16")
+    return pcm16_to_ulaw(pcm.tobytes())
+
+
+def _wav(pcm16: bytes) -> bytes:
+    pad = np.zeros(4000, dtype=np.int16)   # 앞뒤 0.5초 무음: 짧은 "네"만 있으면 Whisper가 말을 지어낸다
+    buf = io.BytesIO()
+    sf.write(buf, np.concatenate([pad, np.frombuffer(pcm16, dtype=np.int16), pad]), 8000, format="WAV", subtype="PCM_16")
+    data = buf.getvalue()
+    if os.getenv("KAT_DEBUG_DIR"):          # 원인 추적용 녹음 저장 (개인정보: 레포 밖 폴더만, 커밋 금지)
+        with open(os.path.join(os.environ["KAT_DEBUG_DIR"], f"utt-{time.strftime('%H%M%S')}.wav"), "wb") as f:
+            f.write(data)
+    return data
+
+
+class _CallSession:
+    """KATAgent 가 통화마다 만드는 세션: 소리 재생, 대답 끊기, 결과에 따라 끊기."""
+
+    def __init__(self, channel: "KatChannel"):
+        self.ch = channel
+        self.key: Optional[tuple[str, str]] = None
+        self.call = None
+        self.busy_until = 0.0        # 우리 음성이 나가는 동안 들어온 소리는 무시 (스피커 메아리 방지)
+        self.buf = bytearray()
+        self.pre = bytearray()        # 말 시작 직전 0.3초: "네"의 약한 첫소리가 잘리지 않게
+        self.speaking = False
+        self.silence = 0
+        self.done = False
+        self.closing = False
+        self.guard_task: Optional[asyncio.Task] = None
+        self.run_task: Optional[asyncio.Task] = None
+        self.listening = False        # 대본을 틀기 전 소리("여보세요", 전화 받는 "네")는 대답으로 보지 않는다
+        self.lock = asyncio.Lock()
+        self.heard = asyncio.Event()  # 상대 쪽 소리(무음 포함)가 처음 들어옴 = 음성 통로가 열림
+        self.t0 = time.monotonic()
+
+    # ----- Session Protocol (koreaaitel.agent.pipeline.Session) -----
+    async def prewarm(self) -> None: ...
+
+    async def attach(self, call) -> None:
+        await self.start(call)
+
+    async def feed_dtmf(self, digits: str) -> None: ...
+
+    def get_telemetry(self):
+        return None
+
+    async def start(self, call) -> None:
+        self.call = call
+        for _ in range(40):          # agent.call() 이 돌려준 callId 를 등록하기 전에 연결될 수 있다
+            meta = self.ch.placed.get(call.call_id)
+            if meta:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            print(f"[실제 전화] 모르는 통화 {call.call_id} → 끊음")
+            await call.hangup()
+            return
+        self.key, script = meta
+        self._log("연결됨 (받음)")
+        if self.key in self.ch.cancelled:   # 받기 전에 취소·직접 전화됨
+            await call.hangup()
+            return
+        self.ch.live[self.key] = self
+        self.guard_task = asyncio.create_task(self._guard())
+        # SDK 는 start() 가 끝나야 음성 통로(media WS)를 연다 → 여기서 기다리면 통로가 안 열려 무음 후 끊긴다 (12/14)
+        self.run_task = asyncio.create_task(self._open(script))
+
+    async def _open(self, script: str) -> None:
+        self.t0 = time.monotonic()
+        try:
+            try:                      # 통로가 열려 상대 쪽 소리(무음 포함)가 들어온 뒤 대본을 튼다
+                await asyncio.wait_for(self.heard.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+            if self.done:             # 기다리는 동안 취소·끊김
+                return
+            self._log(f"대본 재생 시작 (소리 들어옴: {self.heard.is_set()})")
+            await self.say(script)
+            self.listening = True     # 이후 소리는 대본이 끝난 뒤(busy_until)부터 대답으로 받는다
+            await asyncio.sleep(max(0.0, self.busy_until - time.monotonic()))
+            if not self.done:         # 대본이 끝난 뒤부터 무응답 시간을 센다
+                await asyncio.to_thread(self.ch.on_answered, *self.key)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:        # 대본을 못 틀면 무음으로 90초 과금되지 않게 바로 끊는다
+            self._log(f"대본 재생 실패 → 끊음: {e!r}")
+            self.done = True
+            await self.call.hangup()
+
+    async def stop(self) -> None:
+        self.done = True
+        for task in (self.guard_task, self.run_task):
+            if task and task is not asyncio.current_task():
+                task.cancel()
+        if self.call:
+            self.ch.placed.pop(self.call.call_id, None)
+        if self.key:
+            self.ch.outgoing.pop(self.key, None)
+            if self.ch.live.get(self.key) is self:
+                del self.ch.live[self.key]
+
+    async def feed_audio(self, audio: bytes, timestamp: int) -> None:
+        from koreaaitel.agent._audio import ulaw_to_pcm16
+
+        if not self.heard.is_set():
+            self.heard.set()
+            self._log("상대 소리 처음 들어옴")
+        if self.done or not self.listening or time.monotonic() < self.busy_until:
+            return
+        pcm = ulaw_to_pcm16(audio)
+        if float(np.abs(np.frombuffer(pcm, dtype=np.int16)).mean()) > SPEECH_LEVEL:
+            self.speaking, self.silence = True, 0
+        elif self.speaking:
+            self.silence += len(audio)
+        if not self.speaking:
+            self.pre = (self.pre + pcm)[-int(16000 * PRE_ROLL_SEC):]   # PCM16 8kHz = 16000바이트/초
+        elif not self.buf:
+            self.buf += self.pre
+        if self.speaking:
+            self.buf += pcm
+            if self.silence >= 8000 * END_SILENCE_SEC:
+                utter, self.buf, self.speaking, self.silence = bytes(self.buf), bytearray(), False, 0
+                asyncio.create_task(self._on_utterance(utter))
+
+    # ----- 내부 -----
+    def _log(self, msg: str) -> None:
+        print(f"[실제 전화 +{time.monotonic() - self.t0:.1f}초] {self.key and self.key[0]} {msg}", flush=True)
+
+    async def say(self, text: str) -> None:
+        ulaw = await asyncio.to_thread(phone_audio, text)
+        self.busy_until = max(self.busy_until, time.monotonic()) + len(ulaw) / 8000 + 0.3
+        await self.call.send_audio(ulaw)
+        self._log(f"말함 {len(ulaw) / 8000:.1f}초: {text[:20]}")
+
+    async def say_and_hangup(self, text: str) -> None:
+        if self.closing:             # 결과 안내와 취소 안내가 겹쳐도 한 번만
+            return
+        self.done = self.closing = True
+        try:
+            await self.say(text)
+            await asyncio.sleep(max(0.0, self.busy_until - time.monotonic()) + 0.5)
+        finally:                     # 안내 재생이 실패해도 끊는다 (과금 방지)
+            await self.call.hangup()
+
+    async def _on_utterance(self, pcm16: bytes) -> None:
+        async with self.lock:        # 대답 순서대로 처리 (첫 대답 → 확정 대답)
+            if self.done:
+                return
+            try:
+                r: Optional[CallResult] = await asyncio.to_thread(self.ch.on_audio, *self.key, _wav(pcm16))
+            except Exception as e:   # 처리 실패로 통화가 멈춘 채 남지 않게 끊는다 (상태는 Dispatcher 타임아웃이 정리)
+                print(f"[실제 전화] 대답 처리 실패 {self.key}: {e}")
+                await self.say_and_hangup(CLOSING_OTHER)
+                return
+            if r is None or r.status == CallStatus.CONFIRMING.value:
+                return               # 알아들은 말 없음 / 확정 질문은 Dispatcher 가 dial() 로 보냄
+            if r.status == CallStatus.DOCTOR_CHECKING.value:
+                await self.say(CLOSING[r.status])   # 의사 확인 동안 통화를 열어 둔다 (최대 MAX_CALL_SEC)
+            elif r.status != CallStatus.CANCELLED.value:   # 취소는 Dispatcher 가 취소 안내를 보낸다
+                await self.say_and_hangup(CLOSING.get(r.status, CLOSING_OTHER))
+
+    async def _guard(self) -> None:
+        await asyncio.sleep(MAX_CALL_SEC)
+        print(f"[실제 전화] {MAX_CALL_SEC}초 → 끊음 {self.key}")
+        self.done = True
+        await self.call.hangup()     # 이미 끊긴 통화면 무해
+
+
+class KatChannel:
+    """PhoneChannel 구현. on_audio(incident_id, hospital_id, wav) → CallResult|None, on_answered(incident_id, hospital_id)."""
+
+    def __init__(self, on_audio: Callable[[str, str, bytes], Optional[CallResult]],
+                 on_answered: Callable[[str, str], None]):
+        self.on_audio, self.on_answered = on_audio, on_answered
+        self.placed: dict[str, tuple[tuple[str, str], str]] = {}   # KAT callId → (통화 키, 대본)
+        self.outgoing: dict[tuple[str, str], object] = {}          # 통화 키 → 받기 전 CallSession
+        self.live: dict[tuple[str, str], _CallSession] = {}        # 통화 키 → 연결된 세션
+        self.cancelled: set[tuple[str, str]] = set()                # 취소·직접 전화된 통화 키 (발신 중 경쟁 대비)
+        self.dialed: set[tuple[str, str]] = set()                   # 한 번 건 통화 키: 같은 병원에 다시 걸지 않는다
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True, name="kat").start()
+        self.agent = None
+
+    def _run(self, coro) -> None:
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        fut.add_done_callback(lambda f: f.exception() and print(f"[실제 전화 오류] {f.exception()!r}"))
+
+    async def _place(self, key: tuple[str, str], phone: str, script: str) -> None:
+        if self.agent is None:
+            from koreaaitel.agent import KATAgent  # 지연 import: KAT 를 안 쓰면 SDK 설치 불필요
+
+            self.agent = KATAgent(from_=_digits(os.environ["KAT_FROM"]),
+                                  session_factory=lambda: _CallSession(self), prewarm_enabled=False)
+        cs = await self.agent.call(phone, timeout=30)
+        self.placed[cs.call_id] = (key, script)
+        self.outgoing[key] = cs
+        if key in self.cancelled:    # agent.call() 기다리는 동안 취소됨
+            await self._hang_up(key, None)
+            return
+        print(f"[실제 전화] 발신 {key} → {phone[:3]}****{phone[-4:]}")
+
+    async def _hang_up(self, key: tuple[str, str], text: Optional[str]) -> None:
+        self.cancelled.add(key)
+        s = self.live.get(key)
+        if s:
+            await (s.say_and_hangup(text) if text else s.call.hangup())
+        elif key in self.outgoing:   # 아직 안 받은 통화
+            await self.outgoing.pop(key).hangup()
+
+    # ----- PhoneChannel -----
+    def dial(self, incident_id: str, hospital: Hospital, script: str) -> None:
+        key = (incident_id, hospital.hospital_id)
+        s = self.live.get(key)
+        if script == CANCEL_OPENING:          # 다른 병원 확정: 안내하고 끊기
+            self._run(self._hang_up(key, script))
+        elif s:                               # 통화 중 추가 말 (확정 질문)
+            self._run(s.say(script))
+        elif key not in self.dialed and script != CONFIRM_QUESTION:   # 끊긴 통화에 확정 질문으로 새로 걸지 않는다
+            self.dialed.add(key)
+            self._run(self._place(key, _digits(hospital.phone), script))
+
+    def hang_up(self, incident_id: str, hospital: Hospital) -> None:
+        self._run(self._hang_up((incident_id, hospital.hospital_id), None))
+
+    def send_sms(self, incident_id: str, hospital: Hospital, text: str) -> None:
+        # shortcut: 문자 발송 미구현 (한국AI통신 문자 API 확인 후 추가). 로그만 남긴다
+        print(f"[실제 전화] 문자 미발송 {incident_id}/{hospital.hospital_id}: {text[:30]}…")

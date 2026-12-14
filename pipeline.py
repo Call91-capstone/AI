@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import threading
 import time
 import urllib.request
@@ -23,6 +24,8 @@ from llm.script import CANCEL_OPENING
 from schema import CallResult, CallStatus, Hospital, Patient
 from stt import get_stt
 
+
+_HALLUCINATION = re.compile(r"다음\s*영상|영상\s*에서\s*만나|시청\s*(?:해|하)|구독|다음에\s*(?:또\s*)?만나요|(?:MBC|KBS|SBS)\s*뉴스")
 
 _outbox: "queue.Queue[dict]" = queue.Queue()
 
@@ -54,7 +57,11 @@ threading.Thread(target=_sender, daemon=True).start()
 
 class VoicePipeline:
     def __init__(self):
-        self.channel = SimulatedChannel()
+        real = None
+        if os.getenv("KAT_API_KEY"):   # 한국AI통신: ALLOWED_PHONES 의 sim: 아닌 번호만 실제로 건다
+            from call.kat_channel import KatChannel
+            real = KatChannel(on_audio=self._phone_audio, on_answered=self._phone_answered)
+        self.channel = SimulatedChannel(real)
         self.incidents: dict[str, Dispatcher] = {}   # 시뮬레이션용 묶음 호출 (server 미연동)
         self.calls: dict[int, Dispatcher] = {}        # server callId → 병원 1곳 통화
         self.lock = threading.Lock()
@@ -126,7 +133,31 @@ class VoicePipeline:
     @staticmethod
     def transcribe_response(audio: bytes) -> str:
         # "네·아니요"는 힌트에 넣지 않는다: 조용한 구간에서 힌트 말을 지어내면 '네'가 잘못된 수락이 된다
-        return get_stt().transcribe(audio, hints="수용, 가능, 불가, 병상, 당직, 의사 선생님 확인")
+        text = get_stt().transcribe(audio, hints="수용, 가능, 불가, 병상, 당직, 의사 선생님 확인")
+        # Whisper가 애매한 소리에서 지어내는 유튜브 자막 문장은 '못 알아들음'으로 (12/14 실제 전화: 무응답 처리돼 끊김)
+        return "" if _HALLUCINATION.search(text) else text
+
+    # ----- 실제 전화 채널에서 오는 것 -----
+    def _dispatcher(self, incident_id: str) -> Optional[Dispatcher]:
+        if incident_id.startswith("call-"):
+            return self.calls.get(int(incident_id[5:]))
+        return self.incidents.get(incident_id)
+
+    def _phone_audio(self, incident_id: str, hospital_id: str, wav: bytes) -> Optional[CallResult]:
+        """간호사 대답 음성. 알아들은 말이 없으면 None (상태 그대로)."""
+        text = self.transcribe_response(wav)
+        print(f"[실제 전화] {incident_id} 간호사: {text!r}")
+        if not text:
+            return None
+        with self.lock:
+            d = self._dispatcher(incident_id)
+            return d.on_response(hospital_id, text, time.time()) if d else None
+
+    def _phone_answered(self, incident_id: str, hospital_id: str) -> None:
+        with self.lock:
+            d = self._dispatcher(incident_id)
+            if d:
+                d.on_answered(hospital_id, time.time())
 
     def tick_all(self) -> None:
         now = time.time()

@@ -203,8 +203,8 @@ class Dispatcher:
         if self.confirmed or self.started_at is None:
             return
         for c in self.calls:
-            if c.status == CallStatus.DIALING.value and c.started_at is not None \
-                    and now - c.started_at >= RING_TIMEOUT_SEC:
+            if c.status == CallStatus.DIALING.value and c.updated_at is not None \
+                    and now - c.updated_at >= RING_TIMEOUT_SEC:
                 self._set(c, CallStatus.NO_ANSWER.value, now)
             elif c.status == CallStatus.DOCTOR_CHECKING.value and c.updated_at is not None \
                     and now - c.updated_at >= DOCTOR_CALLBACK_SEC:
@@ -219,6 +219,12 @@ class Dispatcher:
             self._dial_next(MAX_CONCURRENT if p.interval_sec is not None else p.step, now)
         elif p.interval_sec is not None and self.last_batch_at is not None and now - self.last_batch_at >= p.interval_sec:
             self._dial_next(p.step, now)
+
+    def on_answered(self, hospital_id: str, now: Optional[float] = None) -> None:
+        """실제 전화: 대본이 끝난 시점부터 무응답 시간을 다시 센다 (받기·대본 시간 때문에 대답할 틈이 없어지지 않게)."""
+        c = self._get(hospital_id)
+        if c.status == CallStatus.DIALING.value:
+            c.updated_at = now if now is not None else time.time()
 
     def direct_call(self, hospital_id: str, now: Optional[float] = None) -> None:
         """구급대원이 '직접 전화' 누름 → 해당 병원 AI 통화 즉시 중단."""

@@ -75,5 +75,6 @@ server(Spring) 연동은 아래 4개를 쓴다. 형식은 server 레포 README 6
 
 
 ## 안전 규칙
-- 실제 병원 번호로 발신 금지 — `ALLOWED_PHONES` 접두사 외 번호는 `PermissionError`
+- 실제 병원 번호로 발신 금지 — `ALLOWED_PHONES` 밖 번호는 `PermissionError` (`sim:`은 접두사, 실제 번호는 전체 일치)
+- 실제 전화: `.env`에 `KAT_API_KEY`가 있으면 `sim:`이 아닌 허용 번호는 한국AI통신으로 건다 (`call/kat_channel.py`)
 - 가짜 환자 데이터만, `.env`는 커밋 금지
