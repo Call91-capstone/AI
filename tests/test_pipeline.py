@@ -199,6 +199,14 @@ class TestDispatcher(unittest.TestCase):
         self.assertEqual(run([seg("수용 가능합니다")], 0.6), "수용 가능합니다")           # 빠르게 말한 진짜 대답
         self.assertEqual(run([seg("이 시각 세계였습니다")], 0.4, strict=False), "이 시각 세계였습니다")   # 구급대원 입력은 그대로
 
+    def test_phone_ask_again_is_not_an_answer(self):
+        import pipeline
+
+        pipe = pipeline.VoicePipeline()
+        for heard, want in [("네?", "repeat"), ("죄송한데 다시 한번 말씀해 주시겠어요?", "repeat"), ("", None)]:
+            with mock.patch.object(pipeline.VoicePipeline, "transcribe_response", return_value=heard):
+                self.assertEqual(pipe._phone_audio("call-1", "x", b""), want)   # 상태를 건드리지 않음
+
     def test_batches_and_accept(self):
         d = self.d
         d.start(0)

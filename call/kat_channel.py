@@ -96,6 +96,7 @@ class _CallSession:
         self.guard_task: Optional[asyncio.Task] = None
         self.run_task: Optional[asyncio.Task] = None
         self.reasked = 0              # 단계(첫 대답 / 확정 질문)마다 따로 센다
+        self.last_said = ""
         self.status: Optional[str] = None
         self.listening = False        # 대본을 틀기 전 소리("여보세요", 전화 받는 "네")는 대답으로 보지 않는다
         self.lock = asyncio.Lock()
@@ -196,6 +197,8 @@ class _CallSession:
         print(f"[실제 전화 +{time.monotonic() - self.t0:.1f}초] {self.key and self.key[0]} {msg}", flush=True)
 
     async def say(self, text: str) -> None:
+        if text not in (REASK, REASK_CONFIRM):
+            self.last_said = text     # 되물으면 다시 들려줄 말 (대본 / 확정 질문)
         ulaw = await asyncio.to_thread(phone_audio, text)
         self.busy_until = max(self.busy_until, time.monotonic()) + len(ulaw) / 8000 + 0.3
         await self.call.send_audio(ulaw)
@@ -221,10 +224,13 @@ class _CallSession:
                 print(f"[실제 전화] 대답 처리 실패 {self.key}: {e}")
                 await self.say_and_hangup(CLOSING_OTHER)
                 return
-            if r is None:            # 못 알아들음 (확신 낮은 인식은 버림): 지어낸 말로 판단하지 않고 다시 묻는다
+            if r is None or r == "repeat":   # 못 알아들음 → 다시 묻기 / 되물음("네?") → 방금 한 말 다시
                 if self.reasked < MAX_REASK:
                     self.reasked += 1
-                    await self.say(REASK_CONFIRM if self.status == CallStatus.CONFIRMING.value else REASK)
+                    if r == "repeat" and self.last_said:
+                        await self.say(self.last_said)
+                    else:
+                        await self.say(REASK_CONFIRM if self.status == CallStatus.CONFIRMING.value else REASK)
                 return
             if r.status != self.status:
                 self.status, self.reasked = r.status, 0

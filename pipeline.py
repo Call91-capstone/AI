@@ -27,6 +27,10 @@ from stt import get_stt
 
 _HALLUCINATION = re.compile(r"다음\s*영상|영상\s*에서\s*만나|시청\s*(?:해|하)|구독|다음에\s*(?:또\s*)?만나요|(?:MBC|KBS|SBS)\s*뉴스|이\s*시각\s*세계|^\s*감사합니다[.!]?\s*$")
 
+# 간호사가 못 들어서 되묻는 말: 대답이 아니므로 방금 한 말을 다시 들려준다
+_ASK_AGAIN = re.compile(r"(?:네|예|뭐라고요|뭐라구요|여보세요|네\s*뭐라고요|죄송한데요|다시\s*(?:한\s*번\s*)?말씀해\s*주세요)\s*\?+[\s.]*|"
+                        r".*다시\s*(?:한\s*번\s*)?(?:말씀|얘기)해\s*주(?:세요|시겠어요)\??[\s.]*")
+
 _outbox: "queue.Queue[dict]" = queue.Queue()
 
 
@@ -147,12 +151,14 @@ class VoicePipeline:
             return self.calls.get(int(incident_id[5:]))
         return self.incidents.get(incident_id)
 
-    def _phone_audio(self, incident_id: str, hospital_id: str, wav: bytes) -> Optional[CallResult]:
-        """간호사 대답 음성. 알아들은 말이 없으면 None (상태 그대로)."""
+    def _phone_audio(self, incident_id: str, hospital_id: str, wav: bytes):
+        """간호사 대답 음성 → CallResult. 못 알아들으면 None, 되물으면 "repeat" (둘 다 상태 그대로)."""
         text = self.transcribe_response(wav)
         print(f"[실제 전화] {incident_id} 간호사: {text!r}")
         if not text:
             return None
+        if _ASK_AGAIN.fullmatch(text.strip()):   # 12/14 동시 통화: "네?"를 LLM이 무응답으로 판단해 끊음
+            return "repeat"
         with self.lock:
             d = self._dispatcher(incident_id)
             if d is None:            # 없는 통화: 세션이 예외를 받고 끊는다 (못 알아들음 None 과 구분)
