@@ -128,12 +128,16 @@ class VoicePipeline:
             return self.incidents[incident_id].on_response(hospital_id, text, time.time())
 
     def respond_audio(self, incident_id: str, hospital_id: str, audio: bytes) -> CallResult:
-        return self.respond_text(incident_id, hospital_id, self.transcribe_response(audio))
+        text = self.transcribe_response(audio)
+        if not text:                 # 못 알아들음: 상태를 바꾸지 않는다 (잡음 한 조각에 무응답 처리되지 않게)
+            with self.lock:
+                return self.incidents[incident_id]._get(hospital_id).result(time.time())
+        return self.respond_text(incident_id, hospital_id, text)
 
     @staticmethod
     def transcribe_response(audio: bytes) -> str:
         # "네·아니요"는 힌트에 넣지 않는다: 조용한 구간에서 힌트 말을 지어내면 '네'가 잘못된 수락이 된다
-        text = get_stt().transcribe(audio, hints="수용, 가능, 불가, 병상, 당직, 의사 선생님 확인")
+        text = get_stt().transcribe(audio, hints="수용, 가능, 불가, 병상, 당직, 의사 선생님 확인", strict=True)
         # Whisper가 애매한 소리에서 지어내는 유튜브 자막 문장은 '못 알아들음'으로 (12/14 실제 전화: 무응답 처리돼 끊김)
         return "" if _HALLUCINATION.search(text) else text
 
@@ -151,7 +155,9 @@ class VoicePipeline:
             return None
         with self.lock:
             d = self._dispatcher(incident_id)
-            return d.on_response(hospital_id, text, time.time()) if d else None
+            if d is None:            # 없는 통화: 세션이 예외를 받고 끊는다 (못 알아들음 None 과 구분)
+                raise LookupError(f"모르는 통화 {incident_id}")
+            return d.on_response(hospital_id, text, time.time())
 
     def _phone_answered(self, incident_id: str, hospital_id: str) -> None:
         with self.lock:

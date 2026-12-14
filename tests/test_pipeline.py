@@ -178,6 +178,27 @@ class TestDispatcher(unittest.TestCase):
                 stt.return_value.transcribe.return_value = heard
                 self.assertEqual(pipeline.VoicePipeline.transcribe_response(b""), want)
 
+    def test_strict_stt_drops_unsure_or_too_long(self):
+        import threading
+        from types import SimpleNamespace as NS
+
+        import stt
+
+        def run(segs, dur, strict=True):
+            w = stt.WhisperSTT.__new__(stt.WhisperSTT)
+            w.denoise, w.lock = False, threading.Lock()
+            w.model = mock.Mock(transcribe=mock.Mock(return_value=(iter(segs), NS(duration_after_vad=dur))))
+            with mock.patch("stt.denoise.load_audio", return_value=(None, 16000)):
+                return w.transcribe(b"", strict=strict)
+
+        seg = lambda t, lp=-0.3, ns=0.0, cr=0.5: NS(text=t, avg_logprob=lp, no_speech_prob=ns, compression_ratio=cr)
+        self.assertEqual(run([seg("네", lp=-0.81)], 0.4), "네")                       # 12/14 전화 음질 "네"
+        self.assertEqual(run([seg("다음 영상에서 만나요", ns=0.8)], 1.0), "")           # 말소리 아님
+        self.assertEqual(run([seg("감사합니다", lp=-1.3)], 1.0), "")                   # 확신 낮음
+        self.assertEqual(run([seg("이 시각 세계였습니다")], 0.4), "")                    # 0.4초에 9글자
+        self.assertEqual(run([seg("수용 가능합니다")], 0.6), "수용 가능합니다")           # 빠르게 말한 진짜 대답
+        self.assertEqual(run([seg("이 시각 세계였습니다")], 0.4, strict=False), "이 시각 세계였습니다")   # 구급대원 입력은 그대로
+
     def test_batches_and_accept(self):
         d = self.d
         d.start(0)

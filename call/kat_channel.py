@@ -38,6 +38,9 @@ CLOSING = {
     CallStatus.DOCTOR_CHECKING.value: "알겠습니다. 확인되시면 말씀해 주세요.",
 }
 CLOSING_OTHER = "알겠습니다. 감사합니다."
+REASK = "잘 못 들었습니다. 다시 한 번 말씀해 주세요."
+REASK_CONFIRM = "잘 못 들었습니다. 네, 아니요로 다시 말씀해 주세요."
+MAX_REASK = 2              # 못 알아들었을 때 다시 묻는 횟수 (기침·잡음에 계속 묻지 않게)
 
 
 def _digits(phone: str) -> str:
@@ -69,8 +72,10 @@ def _wav(pcm16: bytes) -> bytes:
     sf.write(buf, np.concatenate([pad, np.frombuffer(pcm16, dtype=np.int16), pad]), 8000, format="WAV", subtype="PCM_16")
     data = buf.getvalue()
     if os.getenv("KAT_DEBUG_DIR"):          # 원인 추적용 녹음 저장 (개인정보: 레포 밖 폴더만, 커밋 금지)
-        with open(os.path.join(os.environ["KAT_DEBUG_DIR"], f"utt-{time.strftime('%H%M%S')}.wav"), "wb") as f:
+        path = os.path.join(os.environ["KAT_DEBUG_DIR"], f"utt-{time.strftime('%H%M%S')}-{len(pcm16) // 16}ms.wav")
+        with open(path, "wb") as f:
             f.write(data)
+        print(f"[실제 전화] 대답 녹음 저장 {os.path.basename(path)}", flush=True)
     return data
 
 
@@ -90,6 +95,8 @@ class _CallSession:
         self.closing = False
         self.guard_task: Optional[asyncio.Task] = None
         self.run_task: Optional[asyncio.Task] = None
+        self.reasked = 0              # 단계(첫 대답 / 확정 질문)마다 따로 센다
+        self.status: Optional[str] = None
         self.listening = False        # 대본을 틀기 전 소리("여보세요", 전화 받는 "네")는 대답으로 보지 않는다
         self.lock = asyncio.Lock()
         self.heard = asyncio.Event()  # 상대 쪽 소리(무음 포함)가 처음 들어옴 = 음성 통로가 열림
@@ -214,8 +221,15 @@ class _CallSession:
                 print(f"[실제 전화] 대답 처리 실패 {self.key}: {e}")
                 await self.say_and_hangup(CLOSING_OTHER)
                 return
-            if r is None or r.status == CallStatus.CONFIRMING.value:
-                return               # 알아들은 말 없음 / 확정 질문은 Dispatcher 가 dial() 로 보냄
+            if r is None:            # 못 알아들음 (확신 낮은 인식은 버림): 지어낸 말로 판단하지 않고 다시 묻는다
+                if self.reasked < MAX_REASK:
+                    self.reasked += 1
+                    await self.say(REASK_CONFIRM if self.status == CallStatus.CONFIRMING.value else REASK)
+                return
+            if r.status != self.status:
+                self.status, self.reasked = r.status, 0
+            if r.status == CallStatus.CONFIRMING.value:
+                return               # 확정 질문은 Dispatcher 가 dial() 로 보냄
             if r.status == CallStatus.DOCTOR_CHECKING.value:
                 await self.say(CLOSING[r.status])   # 의사 확인 동안 통화를 열어 둔다 (최대 MAX_CALL_SEC)
             elif r.status != CallStatus.CANCELLED.value:   # 취소는 Dispatcher 가 취소 안내를 보낸다
