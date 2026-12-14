@@ -230,6 +230,10 @@ class TestDispatcher(unittest.TestCase):
         self.assertEqual(extract("혈압, 210-120, 맥박 80", now=NOW).patient.blood_pressure, "210/120")
         self.assertIsNone(extract("12-10 사고, 맥박 80", now=NOW).patient.blood_pressure)
         self.assertEqual(extract("통증 40분제 흉보통증", now=NOW).patient.onset_time[:16], "2026-11-09T18:45")   # 19:25 - 40분
+        for text in ("제세동은 미싱입니다", "제세동 미싱", "AED는, 미싱"):   # "미시행"을 잘못 들음 → 시행 아님
+            self.assertIs(extract("80대 남자 심정지 " + text, now=NOW).patient.extra.get("defibrillation"), False, text)
+        self.assertIs(extract("80대 남자 심정지 제세동 1회 시행", now=NOW).patient.extra.get("defibrillation"), True)
+        self.assertIsNone(extract("미싱 작업 중 손가락 열상", now=NOW).patient.extra.get("defibrillation"))
 
     def test_mild_sequential(self):
         p = extract("30세 여자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", now=NOW).patient   # KTAS 4
