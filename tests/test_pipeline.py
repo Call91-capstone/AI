@@ -234,6 +234,9 @@ class TestDispatcher(unittest.TestCase):
             self.assertIs(extract("80대 남자 심정지 " + text, now=NOW).patient.extra.get("defibrillation"), False, text)
         self.assertIs(extract("80대 남자 심정지 제세동 1회 시행", now=NOW).patient.extra.get("defibrillation"), True)
         self.assertIsNone(extract("미싱 작업 중 손가락 열상", now=NOW).patient.extra.get("defibrillation"))
+        for text, key in (("쇼크, 없던 맥박 돌아옴", "defibrillation"), ("제세동, 안정됨", "defibrillation"),
+                          ("자발순환 회복, 안 되다가 회복", "rosc")):   # 쉼표 뒤 다른 절은 부정이 아니다
+            self.assertIs(extract("80대 남자 심정지 " + text, now=NOW).patient.extra.get(key), True, text)
 
     def test_mild_sequential(self):
         p = extract("30세 여자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", now=NOW).patient   # KTAS 4
