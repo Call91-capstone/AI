@@ -83,7 +83,8 @@ def _extras(p: Patient) -> Optional[str]:
 
 def build_script(p: Patient, eta_min: Optional[float] = None) -> str:
     lines = [OPENING, _headline(p), _vitals(p), _history(p), _extras(p)]
-    if p.onset_time:
+    # CPR 경과에서 거꾸로 계산한 시각은 "심폐소생술 N분째"와 같은 정보라 말하지 않는다 (12/14 사용자 결정, 문자 요약에는 남김)
+    if p.onset_time and not p.extra.get("onset_estimated_from_cpr"):
         lines.append(f"발생 시각은 {_speak_time(p.onset_time)}입니다.")
     if eta_min is not None:
         lines.append(f"도착까지 약 {round(eta_min)}분 예상됩니다.")

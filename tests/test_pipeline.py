@@ -70,6 +70,9 @@ class TestScriptAndClassify(unittest.TestCase):
         self.assertTrue(s.startswith(OPENING))
         self.assertIn("최중증 심정지", s[:60])                      # 첫 몇 초에 중증도
         self.assertIn("8분", s)
+        self.assertNotIn("발생 시각", s)                            # CPR 5분째에서 계산한 시각은 겹치는 정보라 말하지 않음
+        s = build_script(extract("60세 남자 흉통, 19시 10분부터 시작", now=NOW).patient)
+        self.assertIn("발생 시각은 19시 10분", s)                    # 구급대원이 말한 시각은 그대로
 
     def test_classify(self):
         cases = {
