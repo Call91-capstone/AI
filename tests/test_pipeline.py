@@ -4,6 +4,7 @@
 """
 import os
 import sys
+import importlib.util
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
@@ -206,6 +207,36 @@ class TestDispatcher(unittest.TestCase):
         for heard, want in [("네?", "repeat"), ("죄송한데 다시 한번 말씀해 주시겠어요?", "repeat"), ("", None)]:
             with mock.patch.object(pipeline.VoicePipeline, "transcribe_response", return_value=heard):
                 self.assertEqual(pipe._phone_audio("call-1", "x", b""), want)   # 상태를 건드리지 않음
+
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
+    def test_real_cancel_after_accept_calls_back(self):
+        import asyncio
+
+        from call.kat_channel import CALLBACK_SUFFIX, KatChannel
+        from llm.script import CANCEL_OPENING
+
+        ch = KatChannel(on_audio=lambda *a: None, on_answered=lambda *a: None)
+        placed, hung = [], []
+        async def fake_place(key, phone, script):
+            placed.append((key, script))
+        ch._place = fake_place
+        run = lambda coro: asyncio.run_coroutine_threadsafe(coro, ch.loop).result(timeout=5)
+        cancel = lambda hid: run(ch._cancel(("call-1", hid), "01000000000"))
+
+        ch.answered.add(("call-1", "A"))           # 수락 확정 뒤 끊은 병원 → 다시 걸어 취소 안내
+        cancel("A")
+        cancel("A")                                 # 서버 재시도: 두 번 걸지 않음
+        self.assertEqual(placed, [(("call-1", "A" + CALLBACK_SUFFIX), CANCEL_OPENING)])
+
+        class Pending:                              # 아직 안 받은 통화 → 끊기만
+            async def hangup(self):
+                hung.append("B")
+        ch.outgoing[("call-1", "B")] = Pending()
+        cancel("B")
+        self.assertEqual(hung, ["B"])
+
+        cancel("C")                                 # 건 적 없는 병원 → 아무것도 안 함
+        self.assertEqual(len(placed), 1)
 
     def test_batches_and_accept(self):
         d = self.d

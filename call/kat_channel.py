@@ -38,6 +38,7 @@ CLOSING = {
     CallStatus.DOCTOR_CHECKING.value: "알겠습니다. 확인되시면 말씀해 주세요.",
 }
 CLOSING_OTHER = "알겠습니다. 감사합니다."
+CALLBACK_SUFFIX = "#취소안내"  # 취소 안내 전용 통화 키 (병원 id 에 붙여 원래 통화와 구분)
 REASK = "잘 못 들었습니다. 다시 한 번 말씀해 주세요."
 REASK_CONFIRM = "잘 못 들었습니다. 네, 아니요로 다시 말씀해 주세요."
 MAX_REASK = 2              # 못 알아들었을 때 다시 묻는 횟수 (기침·잡음에 계속 묻지 않게)
@@ -100,6 +101,7 @@ class _CallSession:
         self.status: Optional[str] = None
         self.listening = False        # 대본을 틀기 전 소리("여보세요", 전화 받는 "네")는 대답으로 보지 않는다
         self.lock = asyncio.Lock()
+        self.ended = asyncio.Event()  # stop() 끝남 (취소 안내를 다시 걸기 전에 기다림)
         self.heard = asyncio.Event()  # 상대 쪽 소리(무음 포함)가 처음 들어옴 = 음성 통로가 열림
         self.t0 = time.monotonic()
 
@@ -131,6 +133,7 @@ class _CallSession:
             await call.hangup()
             return
         self.ch.live[self.key] = self
+        self.ch.answered.add(self.key)
         self.guard_task = asyncio.create_task(self._guard())
         # SDK 는 start() 가 끝나야 음성 통로(media WS)를 연다 → 여기서 기다리면 통로가 안 열려 무음 후 끊긴다 (12/14)
         self.run_task = asyncio.create_task(self._open(script))
@@ -143,6 +146,10 @@ class _CallSession:
             except asyncio.TimeoutError:
                 pass
             if self.done:             # 기다리는 동안 취소·끊김
+                return
+            if self.key[1].endswith(CALLBACK_SUFFIX):   # 취소 안내 전용 통화: 말하고 끊기, 대답은 듣지 않는다
+                self._log("취소 안내 재생")
+                await self.say_and_hangup(script)
                 return
             self._log(f"대본 재생 시작 (소리 들어옴: {self.heard.is_set()})")
             await self.say(script)
@@ -159,6 +166,7 @@ class _CallSession:
 
     async def stop(self) -> None:
         self.done = True
+        self.ended.set()
         for task in (self.guard_task, self.run_task):
             if task and task is not asyncio.current_task():
                 task.cancel()
@@ -259,6 +267,7 @@ class KatChannel:
         self.live: dict[tuple[str, str], _CallSession] = {}        # 통화 키 → 연결된 세션
         self.cancelled: set[tuple[str, str]] = set()                # 취소·직접 전화된 통화 키 (발신 중 경쟁 대비)
         self.dialed: set[tuple[str, str]] = set()                   # 한 번 건 통화 키: 같은 병원에 다시 걸지 않는다
+        self.answered: set[tuple[str, str]] = set()                 # 받은 적 있는 통화 키 (취소 안내를 다시 걸 대상)
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="kat").start()
         self.agent = None
@@ -286,6 +295,26 @@ class KatChannel:
             return
         print(f"[실제 전화] 발신 {key} → {phone[:3]}****{phone[-4:]}")
 
+    async def _cancel(self, key: tuple[str, str], phone: str) -> None:
+        self.cancelled.add(key)
+        s = self.live.get(key)
+        if s and not s.done:
+            await s.say_and_hangup(CANCEL_OPENING)
+        elif key in self.outgoing and s is None and key not in self.answered:   # 아직 안 받은 통화: 끊기만
+            await self.outgoing.pop(key).hangup()
+        elif key in self.answered:
+            # 수락 확정 뒤 이미 끊은 병원: 계속 환자를 기다리지 않게 다시 걸어 취소를 알린다 (12/14 실제 전화)
+            cb = (key[0], key[1] + CALLBACK_SUFFIX)
+            if cb in self.dialed:                 # 서버 재시도·중복 취소에 두 번 걸지 않는다
+                return
+            self.dialed.add(cb)
+            if s is not None:                     # 마무리 말·끊기가 끝난 뒤 걸어야 통화 중으로 안 막힌다
+                try:
+                    await asyncio.wait_for(s.ended.wait(), timeout=15)
+                except asyncio.TimeoutError:
+                    pass
+            await self._place(cb, phone, CANCEL_OPENING)
+
     async def _hang_up(self, key: tuple[str, str], text: Optional[str]) -> None:
         self.cancelled.add(key)
         s = self.live.get(key)
@@ -298,8 +327,8 @@ class KatChannel:
     def dial(self, incident_id: str, hospital: Hospital, script: str) -> None:
         key = (incident_id, hospital.hospital_id)
         s = self.live.get(key)
-        if script == CANCEL_OPENING:          # 다른 병원 확정: 안내하고 끊기
-            self._run(self._hang_up(key, script))
+        if script == CANCEL_OPENING:          # 다른 병원 확정: 통화 중이면 안내 후 끊기, 이미 끊었으면 다시 걸어 안내
+            self._run(self._cancel(key, _digits(hospital.phone)))
         elif s:                               # 통화 중 추가 말 (확정 질문)
             self._run(s.say(script))
         elif key not in self.dialed and script != CONFIRM_QUESTION:   # 끊긴 통화에 확정 질문으로 새로 걸지 않는다
