@@ -55,6 +55,7 @@ class SimulatedChannel:
         self.inbox[hospital.hospital_id].append({"type": "hang_up", "incident_id": incident_id})
 
     def send_sms(self, incident_id: str, hospital: Hospital, text: str) -> None:
+        _check_number(hospital.phone)   # 문자도 전화와 같은 허용 번호만 (건당 요금, 실제 병원 금지)
         if self._is_real(hospital):
             return self.real.send_sms(incident_id, hospital, text)
         self.inbox[hospital.hospital_id].append({"type": "sms", "incident_id": incident_id, "text": text})

@@ -162,6 +162,19 @@ class TestCallFlow(unittest.TestCase):
         self.pipe.respond_call(12, "또 말함")                  # 한 번만 받는다
         self.assertEqual(len(self.sent), 3)
 
+    def test_decision_link_sms(self):
+        # 12/15 피드백 3순위: Backend가 링크를 주면 전화와 함께 문자. 링크 꼴이 아니면 보내지 않는다
+        self.pipe.start_call(21, "sim:1", patient_from_script({"ktasLevel": 1, "age": 70}), "https://call91.kr/h/tok21")
+        sms = [m for m in self.pipe.channel.pop("sim:1") if m["type"] == "sms"]
+        self.assertEqual(len(sms), 1)
+        self.assertTrue(sms[0]["text"].endswith("수락/거절: https://call91.kr/h/tok21"), sms[0]["text"])
+        self.pipe.start_call(22, "sim:2", patient_from_script({"ktasLevel": 1}), "아무 글 http://x")
+        self.assertEqual([m for m in self.pipe.channel.pop("sim:2") if m["type"] == "sms"], [])
+        self.pipe.start_call(21, "sim:1", patient_from_script({"ktasLevel": 1}), "https://call91.kr/h/tok21")   # 서버 재시도
+        self.assertEqual(self.pipe.channel.pop("sim:1"), [])                                                   # 두 번 안 보냄
+        with self.assertRaises(PermissionError):                                                              # 허용 안 된 번호
+            self.pipe.channel.send_sms("x", pipeline.Hospital("H", "H", "01099998888"), "요약")
+
     def test_cancel_while_asking_acceptor(self):
         self.start()
         self.pipe.respond_call(12, "수용 가능합니다")

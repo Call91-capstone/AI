@@ -5,6 +5,7 @@
 import os
 import sys
 import importlib.util
+import time
 import unittest
 from unittest import mock
 from datetime import datetime, timedelta, timezone
@@ -250,6 +251,38 @@ class TestDispatcher(unittest.TestCase):
             self.assertIsNone(pipe._phone_audio("call-1", "sim:1", b""))
         with say("고맙습니다."):                    # 다시 묻기를 다 쓴 마지막 대답은 판단 (확정은 안 됨)
             self.assertEqual(pipe._phone_audio("call-1", "sim:1", b"", True).status, "의사 확인 중")
+
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
+    def test_real_sms_only_when_switched_on(self):
+        # 문자는 건당 요금: KAT_SMS=1 일 때만 보낸다
+        from call.kat_channel import KatChannel
+        from schema import Hospital
+
+        ch = KatChannel(on_audio=lambda *a: None, on_answered=lambda *a: None)
+        sent = []
+        ch._send_sms_now = lambda *a: sent.append(a)
+        H = Hospital("A", "A", "010-0000-0000")
+        with mock.patch.dict("os.environ", {"KAT_SMS": ""}):
+            ch.send_sms("call-1", H, "요약")
+        with mock.patch.dict("os.environ", {"KAT_SMS": "1", "KAT_FROM": "07012345678"}):
+            ch.send_sms("call-1", H, "요약")
+        for _ in range(50):              # 문자는 전화 스레드에서 따로 보낸다
+            if sent:
+                break
+            time.sleep(0.02)
+        self.assertEqual(sent, [("call-1", "01000000000", "요약")])
+
+        # 실제 SDK 호출 인자 (가짜 KAT)
+        made = []
+        fake = mock.Mock(KAT=lambda: mock.Mock(messages=mock.Mock(create=lambda **kw: made.append(kw))))
+        with mock.patch.dict("sys.modules", {"koreaaitel": fake}), mock.patch.dict("os.environ", {"KAT_FROM": "070-1234-5678"}):
+            KatChannel._send_sms_now(ch, "call-1", "01000000000", "요약")
+        self.assertEqual(made, [{"to": "01000000000", "from_": "07012345678", "body": "요약"}])
+        with mock.patch.dict("os.environ", {"KAT_SMS": "1", "KAT_FROM": ""}):   # 발신 번호 없으면 안 보냄
+            sent.clear()
+            ch.send_sms("call-1", H, "요약")
+            time.sleep(0.05)
+            self.assertEqual(sent, [])
 
     @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
     def test_real_cancel_after_accept_calls_back(self):

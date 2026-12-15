@@ -282,6 +282,8 @@ class KatChannel:
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="kat").start()
         self.agent = None
+        self.sms = None
+        self.sms_lock = threading.Lock()
         self.connecting = asyncio.Lock()   # 동시 발신 첫 통화: 연결 준비 전에 걸면 409 (12/14 세 통 중 한 통 실패)
 
     def _run(self, coro) -> None:
@@ -354,5 +356,20 @@ class KatChannel:
         self._run(self._hang_up((incident_id, hospital.hospital_id), None))
 
     def send_sms(self, incident_id: str, hospital: Hospital, text: str) -> None:
-        # shortcut: 문자 발송 미구현 (한국AI통신 문자 API 확인 후 추가). 로그만 남긴다
-        print(f"[실제 전화] 문자 미발송 {incident_id}/{hospital.hospital_id}: {text[:30]}…")
+        """한국AI통신 문자. 건당 요금이 들어 KAT_SMS=1 일 때만 보낸다 (번호 허용 확인은 SimulatedChannel 이 먼저 함)."""
+        if os.environ.get("KAT_SMS") != "1":
+            print(f"[실제 문자] 꺼짐(KAT_SMS) → 안 보냄 {incident_id} ({len(text)}자)")   # 본문은 환자 정보라 찍지 않는다
+            return
+        if not os.environ.get("KAT_FROM"):
+            print(f"[실제 문자] KAT_FROM(발신 번호)이 없어 안 보냄 {incident_id}")
+            return
+        self._run(asyncio.to_thread(self._send_sms_now, incident_id, _digits(hospital.phone), text))
+
+    def _send_sms_now(self, incident_id: str, to: str, text: str) -> None:
+        from koreaaitel import KAT   # 지연 import
+
+        with self.sms_lock:           # 문자는 스레드풀에서 동시에 나갈 수 있다
+            if self.sms is None:
+                self.sms = KAT()      # KAT_API_KEY, KAT_ACCOUNT_ID
+        self.sms.messages.create(to=to, from_=_digits(os.environ["KAT_FROM"]), body=text)   # 90바이트 넘으면 자동 LMS
+        print(f"[실제 문자] 보냄 {incident_id} → {to[:3]}****{to[-4:]}")

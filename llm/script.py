@@ -100,6 +100,11 @@ def build_sms(p: Patient) -> str:
     return "[119 수용문의] " + " ".join(x for x in [_headline(p), _vitals(p), _history(p), _extras(p)] if x)
 
 
+def build_link_sms(p: Patient, url: str) -> str:
+    """전화와 함께 보내는 문자 (12/15 피드백 3순위). 수락·거절은 링크 화면에서 누른 사람 이름과 함께 기록된다."""
+    return f"[119 구급대 수용 문의] {_headline(p).rstrip('.')} 환자 요약 확인·수락/거절: {url}"
+
+
 def _speak_time(iso: str) -> str:
     try:
         hhmm = iso.split("T")[1][:5]

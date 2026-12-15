@@ -21,7 +21,7 @@ from call import Dispatcher, SimulatedChannel
 from contract import callback_body
 from llm.extract import STT_HINTS, ExtractResult, extract
 from llm.classify import classify_confirm, classify_rules
-from llm.script import CANCEL_OPENING
+from llm.script import CANCEL_OPENING, build_link_sms
 from schema import CallResult, CallStatus, Hospital, Patient
 from stt import get_stt
 
@@ -32,6 +32,7 @@ _HALLUCINATION = re.compile(r"다음\s*영상|영상\s*에서\s*만나|시청\s*
 _ASK_AGAIN = re.compile(r"(?:네|예|뭐라고요|뭐라구요|여보세요|네\s*뭐라고요|죄송한데요|다시\s*(?:한\s*번\s*)?말씀해\s*주세요)\s*\?+[\s.]*|"
                         r".*다시\s*(?:한\s*번\s*)?(?:말씀|얘기)해\s*주(?:세요|시겠어요)\??[\s.]*")
 
+_DECISION_URL = re.compile(r"https?://[\x21-\x7e]{1,300}")   # 문자에 아무 글이나 실려 나가지 않게 (보이는 ASCII만)
 _NOT_A_NAME = re.compile(r"(?:(?:네|예|넵|아|음|알겠습니다|알겠어요|감사합니다|잠시만요|잠깐만요)[\s.,!~]*)+")
 
 _outbox: "queue.Queue[dict]" = queue.Queue()
@@ -91,7 +92,7 @@ class VoicePipeline:
         return d
 
     # ----- server 형식: 병원 1곳 = callId 1개. 묶음·확대·선택은 server가 한다 -----
-    def start_call(self, call_id: int, phone: str, patient: Patient) -> Dispatcher:
+    def start_call(self, call_id: int, phone: str, patient: Patient, decision_url: Optional[str] = None) -> Dispatcher:
         """이미 있는 callId면 다시 걸지 않는다(server 재시도 대비). 허용 안 된 번호는 PermissionError."""
         def notify(_incident_id: str, r: CallResult) -> None:
             body = callback_body(call_id, r)
@@ -105,6 +106,14 @@ class VoicePipeline:
             d = Dispatcher(f"call-{call_id}", patient, [Hospital(phone, phone, phone)], self.channel, on_event=notify)
             d.start(time.time())
             self.calls[call_id] = d
+        # 12/15 피드백 3순위: 전화와 함께 링크 문자 (누르면 환자 요약·위험도·수락/거절, 누른 사람 기록은 Backend)
+        if decision_url and _DECISION_URL.fullmatch(decision_url):
+            try:
+                self.channel.send_sms(d.incident_id, d.calls[0].hospital, build_link_sms(patient, decision_url))
+            except Exception as e:   # 문자가 안 가도 전화는 계속 (예외 내용에 링크 토큰이 있을 수 있어 종류만)
+                print(f"[문자 링크 실패] call-{call_id}: {type(e).__name__}")
+        elif decision_url:
+            print(f"[문자 링크 무시] call-{call_id}: 링크 형식이 아님")
         return d
 
     def respond_call(self, call_id: int, text: Optional[str]) -> CallResult:

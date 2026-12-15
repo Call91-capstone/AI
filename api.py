@@ -68,6 +68,7 @@ class CallRequest(BaseModel):
     callId: int
     hospitalPhone: str
     script: dict[str, Any] = {}
+    decisionUrl: Optional[str] = None         # 12/15 피드백 3순위: 병원이 눌러 수락·거절하는 링크 (Backend가 만들면 문자로 보냄)
 
 
 class CallResponse(BaseModel):
@@ -117,7 +118,7 @@ async def _read_audio(request: Request) -> bytes:
 @app.post("/call")
 def call_for_server(body: CallRequest):
     try:
-        pipe.start_call(body.callId, body.hospitalPhone, patient_from_script(body.script))
+        pipe.start_call(body.callId, body.hospitalPhone, patient_from_script(body.script), body.decisionUrl)
     except PermissionError as e:
         raise HTTPException(400, str(e))
     return {"callId": body.callId}
