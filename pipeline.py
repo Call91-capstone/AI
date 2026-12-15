@@ -201,11 +201,12 @@ class VoicePipeline:
                 return None
             return d.on_response(hospital_id, text, time.time())
 
-    def _phone_answered(self, incident_id: str, hospital_id: str) -> None:
+    def _phone_answered(self, incident_id: str, hospital_id: str, hold_sec: float = 0.0) -> None:
+        """무응답 시간을 지금(+hold_sec)부터 다시 센다. hold_sec: 대본을 준비·재생하는 동안 무응답으로 끊지 않게."""
         with self.lock:
             d = self._dispatcher(incident_id)
             if d:
-                d.on_answered(hospital_id, time.time())
+                d.on_answered(hospital_id, time.time() + hold_sec)
 
     def tick_all(self) -> None:
         now = time.time()

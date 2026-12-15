@@ -23,6 +23,7 @@ import logging
 import numpy as np
 import soundfile as sf
 
+from call.dispatcher import RING_TIMEOUT_SEC
 from llm.script import ACCEPTOR_QUESTION, CANCEL_OPENING, CONFIRM_QUESTION
 from schema import CallResult, CallStatus, Hospital
 from tts import get_tts
@@ -183,10 +184,16 @@ class _CallSession:
                 pass
             if self.done:             # 기다리는 동안 취소·끊김
                 return
+            callback = self.key[1].endswith(CALLBACK_SUFFIX)   # 취소 안내 전용 통화 (Dispatcher 에 없는 키)
+            if not callback:
+                # 받았으니 대본 준비·재생이 끝날 때까지 무응답으로 끊지 않는다 (12/15: 대본 합성 8.7초 + 대본 33.7초가
+                # 발신 뒤 40초 무응답 제한을 넘어 "수용 가능합니다"가 무응답 처리됨). 대본이 끝나면 아래에서 다시 센다
+                # 붙잡는 시간은 (통화 최대 90초 - 무응답 40초): 도중에 끊겨도 받은 뒤 90초면 무응답으로 정리된다
+                await asyncio.to_thread(self.ch.on_answered, *self.key, MAX_CALL_SEC - RING_TIMEOUT_SEC)
             prep = self.ch.prepared.pop(self.key, None)
             if prep:                  # 미리 합성이 덜 끝났으면 그것을 기다린다 (실패해도 say 가 다시 합성)
                 await asyncio.wait({prep})
-            if self.key[1].endswith(CALLBACK_SUFFIX):   # 취소 안내 전용 통화: 말하고 끊기, 대답은 듣지 않는다
+            if callback:              # 취소 안내 전용 통화: 말하고 끊기, 대답은 듣지 않는다
                 self._log("취소 안내 재생")
                 await self.say_and_hangup(script)
                 return
@@ -309,7 +316,7 @@ class KatChannel:
     """PhoneChannel 구현. on_audio(incident_id, hospital_id, wav) → CallResult|None, on_answered(incident_id, hospital_id)."""
 
     def __init__(self, on_audio: Callable[[str, str, bytes], Optional[CallResult]],
-                 on_answered: Callable[[str, str], None]):
+                 on_answered: Callable[..., None]):
         self.on_audio, self.on_answered = on_audio, on_answered
         self.prepared: dict[tuple[str, str], asyncio.Task] = {}   # 통화 키 → 대본 미리 합성
         self.placed: dict[str, tuple[tuple[str, str], str]] = {}   # KAT callId → (통화 키, 대본)

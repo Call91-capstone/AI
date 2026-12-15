@@ -252,6 +252,19 @@ class TestDispatcher(unittest.TestCase):
         with say("고맙습니다."):                    # 다시 묻기를 다 쓴 마지막 대답은 판단 (확정은 안 됨)
             self.assertEqual(pipe._phone_audio("call-1", "sim:1", b"", True).status, "의사 확인 중")
 
+    def test_answered_holds_ring_timeout_during_script(self):
+        # 12/15: 받은 뒤 대본 합성·재생(42초)이 40초 무응답 제한을 넘어 "수용 가능합니다"가 무응답 처리됐다
+        import pipeline
+
+        pipe = pipeline.VoicePipeline()
+        pipe.start_call(1, "sim:1", self.p)
+        pipe._phone_answered("call-1", "sim:1", 50)          # 받음: 대본 끝날 때까지 붙잡기 (kat_channel 과 같은 값)
+        pipe.calls[1].tick(time.time() + 60)
+        self.assertEqual(pipe.calls[1].calls[0].status, "발신 중")
+        pipe._phone_answered("call-1", "sim:1")              # 대본 끝: 지금부터 다시 센다
+        pipe.calls[1].tick(time.time() + 41)
+        self.assertEqual(pipe.calls[1].calls[0].status, "무응답")
+
     def test_reask_restarts_confirm_clock(self):
         # 12/15: 확정 질문 + 되묻기가 길어 20초가 지나면 '의사 확인 중'으로 바뀌고, 다음 "네"에 확정 질문이 또 나갔다
         import pipeline
