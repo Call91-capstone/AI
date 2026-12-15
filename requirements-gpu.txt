@@ -4,3 +4,6 @@ numpy
 soundfile
 noisereduce
 # MeloTTS: pip install git+https://github.com/myshell-ai/MeloTTS.git && python -m unidic download
+#   맥(대소문자 구분 없는 디스크): 한국어 mecab 과 일본어 MeCab 폴더가 겹친다 →
+#   pip install --no-deps --target venv/mecabko python-mecab-ko, 그 경로를 site-packages/*.pth 에 추가
+#   pkg_resources 없음 오류 → pip install "setuptools>=77,<81"

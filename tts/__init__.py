@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 from functools import lru_cache
 from typing import Protocol
 
@@ -36,18 +37,28 @@ class MeloTTS:
         self.model = _Melo(language="KR", device=device)
         self.speaker = self.model.hps.data.spk2id["KR"]
         self.speed = speed
+        self.lock = threading.Lock()   # 동시 통화가 한 모델을 같이 쓰지 않게
 
     def synthesize(self, text: str) -> bytes:
         import soundfile as sf
 
-        wav = self.model.tts_to_file(text, self.speaker, None, speed=self.speed, quiet=True)
+        with self.lock:
+            wav = self.model.tts_to_file(text, self.speaker, None, speed=self.speed, quiet=True)
         buf = io.BytesIO()
         sf.write(buf, wav, self.model.hps.data.sampling_rate, format="WAV")
         return buf.getvalue()
 
 
+_load_lock = threading.Lock()   # 웜업과 첫 통화가 동시에 불러도 모델은 한 번만 로드
+
+
 @lru_cache(maxsize=1)
-def get_tts() -> TTS:
+def _load() -> TTS:
     if os.getenv("TTS_BACKEND", "text") == "melo":
         return MeloTTS(device=os.getenv("TTS_DEVICE", "cuda"), speed=float(os.getenv("TTS_SPEED", "1.1")))
     return TextOnlyTTS()
+
+
+def get_tts() -> TTS:
+    with _load_lock:
+        return _load()

@@ -69,6 +69,19 @@ def phone_audio(text: str) -> bytes:
     return pcm16_to_ulaw(pcm.tobytes())
 
 
+def warm_up() -> None:
+    """고정 문장을 미리 합성해 둔다 (MeloTTS 첫 합성은 모델 준비로 수십 초)."""
+    t0, failed = time.monotonic(), 0
+    for text in (CONFIRM_QUESTION, ACCEPTOR_QUESTION, CANCEL_OPENING, REASK, REASK_CONFIRM, REASK_ACCEPTOR,
+                 CLOSING_OTHER, *CLOSING.values()):
+        try:
+            phone_audio(text)
+        except Exception as e:   # 하나 실패해도 나머지는 준비 (그 문장은 통화 때 다시 합성)
+            failed += 1
+            print(f"[TTS 준비] 실패 {type(e).__name__}: {text[:15]}", flush=True)
+    print(f"[TTS 준비] 끝 {time.monotonic() - t0:.1f}초, 실패 {failed}", flush=True)
+
+
 def _wav(pcm16: bytes) -> bytes:
     pad = np.zeros(4000, dtype=np.int16)   # 앞뒤 0.5초 무음: 짧은 "네"만 있으면 Whisper가 말을 지어낸다
     buf = io.BytesIO()

@@ -33,6 +33,9 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(1)
 
     task = asyncio.create_task(ticker())
+    if os.getenv("TTS_BACKEND") == "melo" and os.getenv("KAT_API_KEY"):
+        from call.kat_channel import warm_up
+        warm = asyncio.create_task(asyncio.to_thread(warm_up))  # noqa: F841 (참조를 잡아 둬야 중간에 사라지지 않음)
     yield
     task.cancel()
 
