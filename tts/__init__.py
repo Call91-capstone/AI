@@ -18,13 +18,13 @@ from typing import Protocol
 class TTS(Protocol):
     media_type: str
 
-    def synthesize(self, text: str) -> bytes: ...
+    def synthesize(self, text: str, speed: float | None = None) -> bytes: ...
 
 
 class TextOnlyTTS:
     media_type = "text/plain; charset=utf-8"
 
-    def synthesize(self, text: str) -> bytes:
+    def synthesize(self, text: str, speed: float | None = None) -> bytes:
         return text.encode("utf-8")
 
 
@@ -39,11 +39,11 @@ class MeloTTS:
         self.speed = speed
         self.lock = threading.Lock()   # 동시 통화가 한 모델을 같이 쓰지 않게
 
-    def synthesize(self, text: str) -> bytes:
+    def synthesize(self, text: str, speed: float | None = None) -> bytes:
         import soundfile as sf
 
         with self.lock:
-            wav = self.model.tts_to_file(text, self.speaker, None, speed=self.speed, quiet=True)
+            wav = self.model.tts_to_file(text, self.speaker, None, speed=speed or self.speed, quiet=True)
         buf = io.BytesIO()
         sf.write(buf, wav, self.model.hps.data.sampling_rate, format="WAV")
         return buf.getvalue()

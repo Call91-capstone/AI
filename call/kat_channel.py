@@ -42,6 +42,9 @@ CLOSING_OTHER = "알겠습니다. 감사합니다."
 CALLBACK_SUFFIX = "#취소안내"  # 취소 안내 전용 통화 키 (병원 id 에 붙여 원래 통화와 구분)
 REASK = "잘 못 들었습니다. 다시 한 번 말씀해 주세요."
 REASK_CONFIRM = "잘 못 들었습니다. 네, 아니요로 다시 말씀해 주세요."
+# 12/15 사용자 요청: 확정 질문 뒤 안내 부분은 빠르게 (질문 자체는 또박또박)
+FAST_TAILS = ("네, 아니요로 답해 주세요.", "네, 아니요로 다시 말씀해 주세요.")
+FAST_SPEED = 1.5           # MeloTTS 기본 TTS_SPEED 1.1 대비
 REASK_ACCEPTOR = "잘 못 들었습니다. 성함과 직책을 다시 말씀해 주세요."
 MAX_REASK = 2              # 못 알아들었을 때 다시 묻는 횟수 (기침·잡음에 계속 묻지 않게)
 
@@ -70,10 +73,13 @@ def phone_audio(text: str) -> bytes:
 
     tts = get_tts()
     if tts.media_type == "audio/wav":
-        pcm, sr = sf.read(io.BytesIO(tts.synthesize(text)), dtype="int16")
-        if pcm.ndim > 1:
-            pcm = pcm[:, 0]
-        pcm = _trim(pcm, sr)
+        tail = next((t for t in FAST_TAILS if text.endswith(t) and text != t), None)
+        parts = [(text[: -len(tail)].strip(), None), (tail, FAST_SPEED)] if tail else [(text, None)]
+        pcms = []
+        for part, speed in parts:
+            pcm, sr = sf.read(io.BytesIO(tts.synthesize(part, speed)), dtype="int16")
+            pcms.append(_trim(pcm[:, 0] if pcm.ndim > 1 else pcm, sr))
+        pcm = np.concatenate(pcms)   # _trim 이 남긴 앞뒤 0.1초씩 → 사이 0.2초 쉼
         return pcm16_to_ulaw(resample_pcm16(pcm.tobytes(), from_rate=sr, to_rate=8000))
     # shortcut: TTS_BACKEND=text 면 맥 기본 음성(say)으로 대신 읽는다. 맥 전용, H100 에서는 TTS_BACKEND=melo
     with tempfile.TemporaryDirectory() as d:
@@ -177,6 +183,9 @@ class _CallSession:
                 pass
             if self.done:             # 기다리는 동안 취소·끊김
                 return
+            prep = self.ch.prepared.pop(self.key, None)
+            if prep:                  # 미리 합성이 덜 끝났으면 그것을 기다린다 (실패해도 say 가 다시 합성)
+                await asyncio.wait({prep})
             if self.key[1].endswith(CALLBACK_SUFFIX):   # 취소 안내 전용 통화: 말하고 끊기, 대답은 듣지 않는다
                 self._log("취소 안내 재생")
                 await self.say_and_hangup(script)
@@ -302,6 +311,7 @@ class KatChannel:
     def __init__(self, on_audio: Callable[[str, str, bytes], Optional[CallResult]],
                  on_answered: Callable[[str, str], None]):
         self.on_audio, self.on_answered = on_audio, on_answered
+        self.prepared: dict[tuple[str, str], asyncio.Task] = {}   # 통화 키 → 대본 미리 합성
         self.placed: dict[str, tuple[tuple[str, str], str]] = {}   # KAT callId → (통화 키, 대본)
         self.outgoing: dict[tuple[str, str], object] = {}          # 통화 키 → 받기 전 CallSession
         self.live: dict[tuple[str, str], _CallSession] = {}        # 통화 키 → 연결된 세션
@@ -320,6 +330,15 @@ class KatChannel:
         fut.add_done_callback(lambda f: f.exception() and print(f"[실제 전화 오류] {f.exception()!r}"))
 
     async def _place(self, key: tuple[str, str], phone: str, script: str) -> None:
+        # 대본 합성(맥 CPU 약 3초)을 울리는 동안 미리 해 둔다: 12/15 받고 4초 뒤에 대본이 나옴
+        prep = self.prepared[key] = asyncio.create_task(asyncio.to_thread(phone_audio, script))
+
+        def forget(t: asyncio.Task) -> None:
+            if not t.cancelled():
+                t.exception()     # 실패는 대본 재생 때 say 가 다시 합성하며 처리 (여기서는 경고 로그만 막음)
+            # 안 받거나 취소돼 _open 이 꺼내 가지 않은 것: 통화 최대 길이 뒤에 지운다
+            self.loop.call_later(MAX_CALL_SEC + 30, lambda: self.prepared.get(key) is prep and self.prepared.pop(key))
+        prep.add_done_callback(forget)
         async with self.connecting:
             if self.agent is None:
                 from koreaaitel.agent import KATAgent  # 지연 import: KAT 를 안 쓰면 SDK 설치 불필요

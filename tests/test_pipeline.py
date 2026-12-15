@@ -279,6 +279,35 @@ class TestDispatcher(unittest.TestCase):
         self.assertEqual(len(_trim(x, 8000)), 800 + 800 + 799)   # 앞뒤 0.1초만 남김
         self.assertEqual(len(_trim(np.zeros(800, dtype=np.int16), 8000)), 800)   # 전부 무음이면 그대로
 
+    @unittest.skipUnless(importlib.util.find_spec("soundfile") and importlib.util.find_spec("koreaaitel"),
+                         "음성 패키지 미설치 환경")
+    def test_confirm_tail_spoken_faster(self):
+        import io
+        import numpy as np
+        import soundfile as sf
+        from call import kat_channel
+
+        speeds = []
+
+        class FakeTTS:
+            media_type = "audio/wav"
+
+            def synthesize(self, text, speed=None):
+                speeds.append((text, speed))
+                buf = io.BytesIO()
+                sf.write(buf, np.full(8000, 1000, dtype=np.int16), 8000, format="WAV")   # 1초
+                return buf.getvalue()
+
+        kat_channel.phone_audio.cache_clear()
+        self.addCleanup(kat_channel.phone_audio.cache_clear)
+        with mock.patch.object(kat_channel, "get_tts", return_value=FakeTTS()):
+            out = kat_channel.phone_audio(CONFIRM_QUESTION)
+            self.assertEqual(speeds, [("확정할까요?", None), ("네, 아니요로 답해 주세요.", kat_channel.FAST_SPEED)])
+            self.assertEqual(len(out), 2 * 8000)                    # 두 조각을 이어 붙임 (μ-law 1바이트/샘플)
+            speeds.clear()
+            kat_channel.phone_audio("네, 아니요로 답해 주세요.")     # 안내만 있으면 나누지 않음
+            self.assertEqual(speeds, [("네, 아니요로 답해 주세요.", None)])
+
     @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
     def test_real_sms_only_when_switched_on(self):
         # 문자는 건당 요금: KAT_SMS=1 일 때만 보낸다
