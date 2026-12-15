@@ -252,6 +252,33 @@ class TestDispatcher(unittest.TestCase):
         with say("고맙습니다."):                    # 다시 묻기를 다 쓴 마지막 대답은 판단 (확정은 안 됨)
             self.assertEqual(pipe._phone_audio("call-1", "sim:1", b"", True).status, "의사 확인 중")
 
+    def test_reask_restarts_confirm_clock(self):
+        # 12/15: 확정 질문 + 되묻기가 길어 20초가 지나면 '의사 확인 중'으로 바뀌고, 다음 "네"에 확정 질문이 또 나갔다
+        import pipeline
+
+        pipe = pipeline.VoicePipeline()
+        pipe.start_call(1, "sim:1", self.p)
+        say = lambda heard: mock.patch.object(pipeline.VoicePipeline, "transcribe_response", return_value=heard)
+        with say("네"):
+            pipe._phone_audio("call-1", "sim:1", b"")
+        c = pipe.calls[1].calls[0]
+        c.updated_at -= 15                                   # 질문 뒤 15초 지남
+        with say("에"):
+            self.assertIsNone(pipe._phone_audio("call-1", "sim:1", b""))
+        pipe.calls[1].tick(time.time() + 10)                 # 되물은 뒤 10초 (처음부터는 25초)
+        self.assertEqual(c.status, "수락 확인 중")
+        with say("네"):
+            self.assertEqual(pipe._phone_audio("call-1", "sim:1", b"").status, "수락")
+
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
+    def test_tts_silence_trimmed(self):
+        import numpy as np
+        from call.kat_channel import _trim
+
+        x = np.r_[np.zeros(8000), np.full(800, 1000), np.zeros(8000)].astype(np.int16)
+        self.assertEqual(len(_trim(x, 8000)), 800 + 800 + 799)   # 앞뒤 0.1초만 남김
+        self.assertEqual(len(_trim(np.zeros(800, dtype=np.int16), 8000)), 800)   # 전부 무음이면 그대로
+
     @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
     def test_real_sms_only_when_switched_on(self):
         # 문자는 건당 요금: KAT_SMS=1 일 때만 보낸다

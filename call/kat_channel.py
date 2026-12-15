@@ -50,6 +50,19 @@ def _digits(phone: str) -> str:
     return phone.replace("-", "").replace(" ", "")
 
 
+def _trim(pcm: np.ndarray, sr: int) -> np.ndarray:
+    """앞뒤 무음을 0.1초만 남기고 자른다.
+
+    MeloTTS 는 끝에 약 0.8초 무음이 붙는다. 말하는 동안(+0.3초)은 대답을 듣지 않으므로, 질문이 끝난 줄 알고 바로
+    "네"라고 하면 앞부분이 잘려 "에"로 인식됐다 (12/15 실제 전화).
+    """
+    loud = np.flatnonzero(np.abs(pcm.astype(np.int32)) > 0.02 * max(1, int(np.abs(pcm.astype(np.int32)).max())))
+    if loud.size == 0:
+        return pcm
+    pad = sr // 10
+    return pcm[max(0, loud[0] - pad):loud[-1] + pad]
+
+
 @lru_cache(maxsize=64)
 def phone_audio(text: str) -> bytes:
     """텍스트 → 8kHz μ-law (전화망 형식)."""
@@ -60,6 +73,7 @@ def phone_audio(text: str) -> bytes:
         pcm, sr = sf.read(io.BytesIO(tts.synthesize(text)), dtype="int16")
         if pcm.ndim > 1:
             pcm = pcm[:, 0]
+        pcm = _trim(pcm, sr)
         return pcm16_to_ulaw(resample_pcm16(pcm.tobytes(), from_rate=sr, to_rate=8000))
     # shortcut: TTS_BACKEND=text 면 맥 기본 음성(say)으로 대신 읽는다. 맥 전용, H100 에서는 TTS_BACKEND=melo
     with tempfile.TemporaryDirectory() as d:

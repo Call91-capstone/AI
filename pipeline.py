@@ -193,6 +193,10 @@ class VoicePipeline:
                 understood = classify_rules(text) is not None
             if not understood and not guess:
                 print(f"[실제 전화] {incident_id} 뜻을 모르는 말 → 다시 묻기")
+                if c.status == CallStatus.CONFIRMING.value:
+                    # 다시 물으니 확정 대답 제한 시간도 새로 센다 (12/15 MeloTTS: 질문 4.6초 + 되묻기 6.2초로
+                    # 20초가 지나 '의사 확인 중'으로 바뀌고, 다음 "네"가 첫 대답으로 처리돼 확정 질문이 또 나감)
+                    c.updated_at = time.time()
                 return None
             return d.on_response(hospital_id, text, time.time())
 
