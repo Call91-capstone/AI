@@ -171,6 +171,21 @@ def extract_rules(text: str, now: Optional[datetime] = None) -> Patient:
         p.pulse = _corrected(m, t)
     if m := _last(r"(?:산소\s*포화도|새츄레이션|새츄|사츄|SpO2|포화도)\s*(\d{2,3})", t, re.I):
         p.spo2 = _corrected(m, t)
+    # NEWS2 위험도 색에 쓰는 항목 (12/15 피드백 2순위). "호흡 곤란"처럼 숫자가 없으면 안 잡힌다
+    # 숫자 바로 뒤가 숫자·시간 단위·혈압 꼴이면 호흡수가 아니다 ("호흡 20분 전", "호흡 120", "호흡 90/60")
+    if m := _last(r"(?:호흡수|호흡|RR)\s*(?:은|이|는)?\s*,?\s*(\d{1,2})(?!\d|\s*(?:분|초|시|/|에\s*\d))", t, re.I):
+        p.respiratory_rate = _corrected(m, t)
+    # 체온·BT 뒤 숫자, 또는 "38.5도"·"열 39도"처럼 '도'가 붙은 값. 30~43도 밖이면 체온이 아니다 ("열 20분째", "열 30대")
+    if m := _last(r"(?:(?:체온|BT)\s*(?:은|이|는|이요)?\s*,?\s*(\d{2}(?:\.\d)?)(?![\d.])|(\d{2}(?:\.\d)?)\s*도)", t, re.I):
+        v = float(m.group(1) or m.group(2))
+        if 30 <= v <= 43:
+            p.temperature = v
+    # 부정을 먼저 본다: "산소 마스크 없이", "산소 투여 안 했어요", "산소 공급 중단"
+    if _has(r"(?:산소(?!\s*포화)|O2(?!\s*sat))[^,.]{0,12}?(?:없이|없어|없음|없고|안\s*(?:하|했|함|주|줬|해)|미투여|중단)"
+            r"|룸\s*에어|room\s*air", t):
+        p.oxygen = False
+    elif _has(r"(?:산소(?!\s*포화)|O2(?!\s*sat))\s*(?:\d+\s*(?:리터|L))?\s*(?:투여|공급|주(?:는|고)|마스크|캐뉼라|달(?:고|았))", t):
+        p.oxygen = True
 
     # 복용약
     if _has(r"(?:복용\s*(?:하는\s*)?약|먹는\s*약|약)\s*(?:은\s*|이\s*)?없", t):
@@ -372,6 +387,10 @@ def sanity_check(p: Patient) -> list[str]:
         w.append(f"맥박 {p.pulse}이 맞나요?")
     if p.spo2 is not None and not 0 <= p.spo2 <= 100:
         w.append(f"산소포화도 {p.spo2}이 맞나요?")
+    if p.respiratory_rate is not None and not 0 <= p.respiratory_rate <= 80:
+        w.append(f"호흡수 {p.respiratory_rate}회가 맞나요?")
+    if p.temperature is not None and not 25 <= p.temperature <= 45:
+        w.append(f"체온 {p.temperature}도가 맞나요?")
     if p.gcs is not None and not 3 <= p.gcs <= 15:
         w.append(f"GCS {p.gcs}가 맞나요?")
     if p.cpr_minutes is not None and p.cpr_minutes > 120:

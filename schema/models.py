@@ -49,6 +49,9 @@ class Patient:
     blood_pressure: Optional[str] = None      # "90/60"
     pulse: Optional[int] = None
     spo2: Optional[int] = None
+    respiratory_rate: Optional[int] = None    # 호흡수 (회/분) — NEWS2 위험도 색용 (12/15 피드백 2순위)
+    temperature: Optional[float] = None       # 체온 (도)
+    oxygen: Optional[bool] = None             # 산소 투여 중 여부 (NEWS2)
     chief_complaint: Optional[str] = None
     medications: list[str] = field(default_factory=list)
     surgery_history: list[str] = field(default_factory=list)

@@ -65,6 +65,33 @@ class TestExtract(unittest.TestCase):
         self.assertTrue(any("혈압" in w for w in r.warnings))
 
 
+class TestNews2Vitals(unittest.TestCase):
+    def test_respiration_temperature_oxygen(self):
+        # 12/15 피드백 2순위: NEWS2 위험도 색에 쓰는 항목. 말하지 않으면 비워 둔다
+        cases = {
+            "호흡수 24회, 체온 38.5도, 산소 5리터 투여 중": (24, 38.5, True),
+            "RR 8 BT 35.0 룸에어": (8, 35.0, False),
+            "30세 남자 장염, 38.5도 발열": (None, 38.5, None),
+            "호흡 20 산소 없이": (20, None, False),
+            "호흡 곤란, 산소포화도 88": (None, None, None),        # 포화도는 산소 투여가 아니다
+            "30분 전 발생, 호흡 3분 정지": (None, None, None),     # 시간은 호흡수가 아니다
+            # 12/15 검토: 숫자를 잘라 잡거나 부정을 놓치던 말
+            "호흡 20분 전부터 힘들어함": (None, None, None),
+            "호흡 120회": (None, None, None),
+            "호흡 90/60": (None, None, None),
+            "열 20분째, 열 30대 남자": (None, None, None),
+            "산소 마스크 없이 이송": (None, None, False),
+            "산소 5리터 투여 안함": (None, None, False),
+            "산소 공급 중단": (None, None, False),
+            "O2 sat 94": (None, None, None),
+            "열 39도": (None, 39.0, None),
+        }
+        for text, want in cases.items():
+            p = extract(text, now=NOW).patient
+            self.assertEqual((p.respiratory_rate, p.temperature, p.oxygen), want, text)
+        self.assertTrue(any("호흡수" in w for w in extract("호흡 95회", now=NOW).warnings))
+
+
 class TestScriptAndClassify(unittest.TestCase):
     def test_script_opening(self):
         p = extract("케이타스 1단계, 70대 남자 의식 없고 CPR 5분째", now=NOW).patient
