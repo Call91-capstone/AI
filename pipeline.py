@@ -20,6 +20,7 @@ from typing import Optional
 from call import Dispatcher, SimulatedChannel
 from contract import callback_body
 from llm.extract import STT_HINTS, ExtractResult, extract
+from llm.classify import classify_confirm, classify_rules
 from llm.script import CANCEL_OPENING
 from schema import CallResult, CallStatus, Hospital, Patient
 from stt import get_stt
@@ -151,8 +152,13 @@ class VoicePipeline:
             return self.calls.get(int(incident_id[5:]))
         return self.incidents.get(incident_id)
 
-    def _phone_audio(self, incident_id: str, hospital_id: str, wav: bytes):
-        """간호사 대답 음성 → CallResult. 못 알아들으면 None, 되물으면 "repeat" (둘 다 상태 그대로)."""
+    def _phone_audio(self, incident_id: str, hospital_id: str, wav: bytes, guess: bool = False):
+        """간호사 대답 음성 → CallResult. 못 알아들으면 None, 되물으면 "repeat" (둘 다 상태 그대로).
+
+        guess=False: 규칙으로 뜻을 모르는 말은 판단하지 않고 None → 다시 묻는다.
+        (12/15 시연 준비: 팀원의 "네"를 Whisper가 "고맙습니다"로 적었고 LLM이 무응답으로 판단해 끊음)
+        다시 묻기를 다 쓴 마지막 대답만 guess=True 로 LLM까지 써서 판단한다.
+        """
         text = self.transcribe_response(wav)
         print(f"[실제 전화] {incident_id} 간호사: {text!r}")
         if not text:
@@ -163,6 +169,14 @@ class VoicePipeline:
             d = self._dispatcher(incident_id)
             if d is None:            # 없는 통화: 세션이 예외를 받고 끊는다 (못 알아들음 None 과 구분)
                 raise LookupError(f"모르는 통화 {incident_id}")
+            c = d._get(hospital_id)
+            if c.status == CallStatus.CONFIRMING.value:
+                understood = classify_confirm(text).confidence > 0      # 네 / 아니요 / 잠시만
+            else:
+                understood = classify_rules(text) is not None
+            if not understood and not guess:
+                print(f"[실제 전화] {incident_id} 뜻을 모르는 말 → 다시 묻기")
+                return None
             return d.on_response(hospital_id, text, time.time())
 
     def _phone_answered(self, incident_id: str, hospital_id: str) -> None:

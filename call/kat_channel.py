@@ -227,7 +227,9 @@ class _CallSession:
             if self.done:
                 return
             try:
-                r: Optional[CallResult] = await asyncio.to_thread(self.ch.on_audio, *self.key, _wav(pcm16))
+                # 다시 묻기를 다 썼으면 마지막 대답은 LLM까지 써서라도 판단한다
+                r: Optional[CallResult] = await asyncio.to_thread(
+                    self.ch.on_audio, *self.key, _wav(pcm16), self.reasked >= MAX_REASK)
             except Exception as e:   # 처리 실패로 통화가 멈춘 채 남지 않게 끊는다 (상태는 Dispatcher 타임아웃이 정리)
                 print(f"[실제 전화] 대답 처리 실패 {self.key}: {e}")
                 await self.say_and_hangup(CLOSING_OTHER)

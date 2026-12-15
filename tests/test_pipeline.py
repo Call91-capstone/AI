@@ -208,6 +208,22 @@ class TestDispatcher(unittest.TestCase):
             with mock.patch.object(pipeline.VoicePipeline, "transcribe_response", return_value=heard):
                 self.assertEqual(pipe._phone_audio("call-1", "x", b""), want)   # 상태를 건드리지 않음
 
+    def test_phone_unknown_words_reask_before_guessing(self):
+        import pipeline
+
+        pipe = pipeline.VoicePipeline()
+        pipe.start_call(1, "sim:1", self.p)
+        say = lambda heard, guess=False: mock.patch.object(pipeline.VoicePipeline, "transcribe_response", return_value=heard)
+        with say("고맙습니다."):                    # 12/15: 팀원의 "네"를 이렇게 적음 → 판단하지 않고 다시 묻기
+            self.assertIsNone(pipe._phone_audio("call-1", "sim:1", b""))
+        self.assertEqual(pipe.calls[1].calls[0].status, "발신 중")
+        with say("네"):
+            self.assertEqual(pipe._phone_audio("call-1", "sim:1", b"").status, "수락 확인 중")
+        with say("고맙습니다."):                    # 확정 질문 단계도 같음
+            self.assertIsNone(pipe._phone_audio("call-1", "sim:1", b""))
+        with say("고맙습니다."):                    # 다시 묻기를 다 쓴 마지막 대답은 판단 (확정은 안 됨)
+            self.assertEqual(pipe._phone_audio("call-1", "sim:1", b"", True).status, "의사 확인 중")
+
     @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
     def test_real_cancel_after_accept_calls_back(self):
         import asyncio
