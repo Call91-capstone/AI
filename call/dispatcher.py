@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from llm.classify import classify, classify_confirm
-from llm.script import CANCEL_OPENING, CONFIRM_QUESTION, build_script, build_sms
+from llm.script import ACCEPTOR_QUESTION, CANCEL_OPENING, CONFIRM_QUESTION, build_script, build_sms
 from schema import CallResult, CallStatus, Hospital, Patient, Severity
 
 from .channel import PhoneChannel
@@ -53,6 +53,9 @@ class HospitalCall:
     updated_at: Optional[float] = None
     reject_reason: Optional[str] = None
     transcripts: list[str] = field(default_factory=list)
+    script: Optional[str] = None
+    acceptor: Optional[str] = None
+    asking_acceptor: bool = False      # 확정 뒤 "성함과 직책" 대답을 기다리는 중
 
     def result(self, now: float) -> CallResult:
         return CallResult(
@@ -61,6 +64,8 @@ class HospitalCall:
             reject_reason=self.reject_reason,
             transcript=" / ".join(self.transcripts) or None,   # 첫 대답과 확정 대답 모두 (분쟁 시 근거)
             elapsed_sec=round(now - self.started_at, 1) if self.started_at is not None else None,
+            acceptor=self.acceptor,
+            spoken_script=self.script,
         )
 
 
@@ -103,7 +108,7 @@ class Dispatcher:
 
     def _dial(self, c: HospitalCall, now: float) -> None:
         script = build_script(self.patient, c.hospital.eta_min)
-        c.started_at = now
+        c.started_at, c.script = now, script
         self._set(c, CallStatus.DIALING.value, now)
         self.channel.dial(self.incident_id, c.hospital, script)
 
@@ -124,8 +129,15 @@ class Dispatcher:
     def _active(self) -> list[HospitalCall]:
         return [c for c in self.calls if c.status in ACTIVE]
 
-    def _confirm(self, c: HospitalCall, now: float) -> None:
+    def _confirm(self, c: HospitalCall, now: float, ask_acceptor: bool = True) -> None:
         self.confirmed = c.hospital.hospital_id
+        if ask_acceptor:
+            c.asking_acceptor = True
+            try:
+                self.channel.dial(self.incident_id, c.hospital, ACCEPTOR_QUESTION)
+            except Exception as e:   # 못 물었으면(통화가 이미 끊김 등) 수락은 그대로, 수락자만 비어 있음
+                c.asking_acceptor = False
+                print(f"[수락자 질문 실패] {self.incident_id} {c.hospital.hospital_id}: {e}")
         self.channel.send_sms(self.incident_id, c.hospital, build_sms(self.patient))
         for other in self.calls:
             if other is c:
@@ -171,6 +183,14 @@ class Dispatcher:
         """간호사 응답(STT 결과 텍스트) 처리."""
         now = now if now is not None else time.time()
         c = self._get(hospital_id)
+        if c.asking_acceptor and c.status == CallStatus.ACCEPTED.value:
+            # 확정 뒤 "성함과 직책" 대답: 들은 그대로 기록하고 수락 결과를 한 번 더 알린다 (상태는 그대로)
+            c.asking_acceptor = False
+            if text:
+                c.acceptor = text
+                c.transcripts.append(text)
+            self._set(c, c.status, now)
+            return c.result(now)
         if self.confirmed or c.status not in ACTIVE:
             return c.result(now)      # 이미 끝난 통화의 늦은 응답은 무시
         if self._answer(c, text, now):
@@ -242,6 +262,6 @@ class Dispatcher:
         c = self._get(hospital_id)
         self._set(c, status, now, reason)
         if status == CallStatus.ACCEPTED.value and not self.confirmed:
-            self._confirm(c, now)
+            self._confirm(c, now, ask_acceptor=False)   # 대원이 직접 통화해 받은 수락: AI가 그 병원에 말을 걸지 않는다
         else:
             self.tick(now)

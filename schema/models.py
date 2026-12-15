@@ -54,7 +54,7 @@ class Patient:
     surgery_history: list[str] = field(default_factory=list)
     emergency_type: Optional[str] = None      # EmergencyType 값
     severity: Optional[str] = None            # Severity 값 (KTAS에서 정함)
-    ktas: Optional[int] = None                # KTAS 1 소생 ~ 5 비응급 (AI 추정, 구급대원은 말하지 않음)
+    ktas: Optional[int] = None                # KTAS 1 소생 ~ 5 비응급 (구급대원이 말하거나 앱에서 고른 값만. AI는 매기지 않음, 12/15)
     onset_time: Optional[str] = None          # ISO8601 또는 "30분 전" 같은 원문
     # 상황별 추가 항목 (CLAUDE.md 6절)
     extra: dict[str, Any] = field(default_factory=dict)
@@ -75,6 +75,8 @@ class CallResult:
     reject_reason: Optional[str] = None
     transcript: Optional[str] = None          # 간호사 응답 원문 (분쟁 시 근거)
     elapsed_sec: Optional[float] = None
+    acceptor: Optional[str] = None            # 수락한 사람이 말한 성함·직책 (들은 그대로)
+    spoken_script: Optional[str] = None       # 그 병원에 실제로 읽어 준 대본 (판단 기록)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

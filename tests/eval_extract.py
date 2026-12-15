@@ -35,6 +35,8 @@ NOW = datetime(2026, 11, 9, 19, 25, tzinfo=timezone(timedelta(hours=9)))
 DATA = os.path.join(ROOT, "tests", "data", "extract_cases.jsonl")
 HOLDOUT = os.path.join(ROOT, "tests", "data", "extract_holdout.jsonl")
 OUT = os.path.join(ROOT, "tests", "results", "extract_latest.md")
+# 12/15 교수님 피드백: 중증도(KTAS)는 AI가 매기지 않고 대원이 고른다 → 추출 정답률에서 뺀다 (정답 데이터는 그대로 둠)
+NOT_EXTRACTED = {"severity"}
 
 
 def load_cases(path: str = DATA) -> list[dict]:
@@ -82,6 +84,8 @@ def evaluate(use_llm: bool = False, cases: list[dict] | None = None):
         r = extract(c["text"], use_llm=use_llm, now=NOW)
         ok_all = True
         for key, exp in c["expect"].items():
+            if key in NOT_EXTRACTED:
+                continue
             act = _actual(r, key)
             ok = _match(key, exp, act)
             field = key.split(".")[0] if not key.startswith("extra.") else key

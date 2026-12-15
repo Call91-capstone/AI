@@ -17,7 +17,7 @@ from call import Dispatcher, SimulatedChannel  # noqa: E402
 from llm.classify import classify, classify_confirm  # noqa: E402
 from llm.extract import extract  # noqa: E402
 from llm.korean_num import normalize_numbers  # noqa: E402
-from llm.script import CONFIRM_QUESTION, OPENING, build_script  # noqa: E402
+from llm.script import ACCEPTOR_QUESTION, CONFIRM_QUESTION, OPENING, build_script  # noqa: E402
 from schema import Hospital  # noqa: E402
 
 NOW = datetime(2026, 11, 9, 19, 25, tzinfo=timezone(timedelta(hours=9)))
@@ -33,7 +33,7 @@ class TestKoreanNumber(unittest.TestCase):
 
 class TestExtract(unittest.TestCase):
     def test_cardiac_arrest(self):
-        r = extract("70대 남자 의식 없고 CPR 5분째, 혈압 구십에 육십, 와파린 복용, 심장 스텐트 시술", now=NOW)
+        r = extract("KTAS 1, 70대 남자 의식 없고 CPR 5분째, 혈압 구십에 육십, 와파린 복용, 심장 스텐트 시술", now=NOW)
         p = r.patient
         self.assertEqual((p.age, p.sex, p.consciousness), (70, "M", "무반응"))
         self.assertEqual((p.cpr, p.cpr_minutes, p.blood_pressure), (True, 5, "90/60"))
@@ -67,7 +67,7 @@ class TestExtract(unittest.TestCase):
 
 class TestScriptAndClassify(unittest.TestCase):
     def test_script_opening(self):
-        p = extract("70대 남자 의식 없고 CPR 5분째", now=NOW).patient
+        p = extract("케이타스 1단계, 70대 남자 의식 없고 CPR 5분째", now=NOW).patient
         s = build_script(p, eta_min=8)
         self.assertTrue(s.startswith(OPENING))
         self.assertIn("최중증 심정지", s[:60])                      # 첫 몇 초에 중증도
@@ -121,7 +121,7 @@ def _hospitals(n):
 class TestDispatcher(unittest.TestCase):
     def setUp(self):
         self.events = []
-        self.p = extract("70대 남자 의식 없고 CPR 5분째", now=NOW).patient   # 최중증
+        self.p = extract("KTAS 1 70대 남자 의식 없고 CPR 5분째", now=NOW).patient   # 최중증 (대원이 말한 KTAS)
         self.d = Dispatcher("T1", self.p, _hospitals(7), SimulatedChannel(),
                             on_event=lambda i, r: self.events.append(r))
 
@@ -254,6 +254,51 @@ class TestDispatcher(unittest.TestCase):
         cancel("C")                                 # 건 적 없는 병원 → 아무것도 안 함
         self.assertEqual(len(placed), 1)
 
+    @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
+    def test_real_call_asks_acceptor_then_closes(self):
+        # 실제 전화 세션: "네"로 확정 → 성함·직책 질문 뒤 끊지 않고 듣기 → 대답 오면 인사하고 끊기
+        import asyncio
+
+        from call.kat_channel import CLOSING, MAX_REASK, REASK_ACCEPTOR, KatChannel, _CallSession
+        from llm.script import ACCEPTOR_QUESTION
+        from schema import CallResult, Hospital
+
+        ch = KatChannel(on_audio=lambda *a: None, on_answered=lambda *a: None)
+        run = lambda coro: asyncio.run_coroutine_threadsafe(coro, ch.loop).result(timeout=5)
+        H = Hospital("A", "A", "01000000000")
+
+        def session(results):
+            s = _CallSession(ch)
+            s.key, said, closed = ("call-1", "A"), [], []
+            async def say(text):
+                said.append(text)
+            async def say_and_hangup(text):
+                closed.append(text)
+            s.say, s.say_and_hangup = say, say_and_hangup
+            ch.live[s.key] = s
+            def on_audio(*a):
+                r = results.pop(0)
+                if r == "ask":                           # Dispatcher 가 확정하며 질문을 dial() 로 보냄
+                    ch.dial("call-1", H, ACCEPTOR_QUESTION)
+                    return CallResult("A", "수락")
+                return r
+            ch.on_audio = on_audio
+            return s, said, closed
+
+        s, said, closed = session([CallResult("A", "수락 확인 중"), "ask", CallResult("A", "수락", acceptor="김 간호사")])
+        for _ in range(2):
+            run(s._on_utterance(b"\0\0" * 800))
+        self.assertEqual((closed, s.acceptor_wait), ([], False))   # 질문 뒤 끊지 않음
+        run(s._on_utterance(b"\0\0" * 800))
+        self.assertEqual(closed, [CLOSING["수락"]])
+
+        # 성함을 끝내 못 알아들어도 수락은 유효: 다시 묻기를 다 쓰면 인사하고 끊는다
+        s, said, closed = session([CallResult("A", "수락 확인 중"), "ask"] + [None] * (MAX_REASK + 1))
+        for _ in range(MAX_REASK + 3):
+            run(s._on_utterance(b"\0\0" * 800))
+        self.assertEqual(said[-MAX_REASK:], [REASK_ACCEPTOR] * MAX_REASK)
+        self.assertEqual(closed, [CLOSING["수락"]])
+
     def test_batches_and_accept(self):
         d = self.d
         d.start(0)
@@ -313,6 +358,9 @@ class TestDispatcher(unittest.TestCase):
         self.assertEqual(inbox[-1]["type"], "hang_up")                 # AI 통화 즉시 중단
         d.record_direct_result("H001", "수락", now=20)
         self.assertEqual(d.confirmed, "H001")
+        # 대원이 직접 통화해 받은 수락: AI가 그 병원에 수락자를 묻지 않는다
+        self.assertFalse(d.calls[0].asking_acceptor)
+        self.assertNotIn(ACCEPTOR_QUESTION, [m.get("script") for m in d.channel.pop("H001")])
 
     def test_simultaneous_accept_picks_nearest(self):
         d = self.d
@@ -322,6 +370,37 @@ class TestDispatcher(unittest.TestCase):
         d.on_responses([("H003", "네"), ("H002", "네 맞습니다")], 15)
         self.assertEqual(d.confirmed, "H002")                        # eta 7 < 8
         self.assertEqual(self.statuses()[2], "취소")
+        self.assertEqual(d.channel.pop("H002")[-2]["script"], ACCEPTOR_QUESTION)   # 확정된 곳만 수락자 질문 (마지막은 문자)
+        self.assertTrue(d.calls[1].asking_acceptor)
+        self.assertFalse(d.calls[2].asking_acceptor)
+
+    def test_acceptor_question_fails_quietly(self):
+        # 통화가 이미 끊겨 질문을 못 보내면 기다리지 않는다 (나중 대답이 수락자로 잘못 기록되지 않게)
+        class Hung(SimulatedChannel):
+            def dial(self, incident_id, hospital, script):
+                if script == ACCEPTOR_QUESTION:
+                    raise RuntimeError("끊김")
+                super().dial(incident_id, hospital, script)
+        d = Dispatcher("T9", self.p, _hospitals(1), Hung())
+        d.start(0)
+        d.on_response("H001", "수용 가능합니다", 5)
+        d.on_response("H001", "네", 8)
+        self.assertEqual((d.confirmed, d.calls[0].asking_acceptor), ("H001", False))
+        self.assertIsNone(d.on_response("H001", "김 간호사", 9).acceptor)
+
+    def test_phone_acceptor_answer_must_be_a_name(self):
+        import pipeline
+
+        pipe = pipeline.VoicePipeline()
+        pipe.start_call(1, "sim:1", self.p)
+        say = lambda heard: mock.patch.object(pipeline.VoicePipeline, "transcribe_response", return_value=heard)
+        for heard in ("수용 가능합니다", "네"):
+            with say(heard):
+                pipe._phone_audio("call-1", "sim:1", b"")
+        with say("네, 알겠습니다."):                     # 이름이 아님 → 다시 묻기
+            self.assertIsNone(pipe._phone_audio("call-1", "sim:1", b""))
+        with say("응급실 김철수 간호사입니다"):
+            self.assertEqual(pipe._phone_audio("call-1", "sim:1", b"").acceptor, "응급실 김철수 간호사입니다")
 
     def test_confirm_answers(self):
         d = self.d
@@ -375,7 +454,7 @@ class TestDispatcher(unittest.TestCase):
             self.assertIs(extract("80대 남자 심정지 " + text, now=NOW).patient.extra.get(key), True, text)
 
     def test_mild_sequential(self):
-        p = extract("30세 여자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", now=NOW).patient   # KTAS 4
+        p = extract("KTAS 4, 30세 여자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", now=NOW).patient
         self.assertEqual(p.severity, "경증")
         d = Dispatcher("T2", p, _hospitals(3), SimulatedChannel())
         d.start(0)

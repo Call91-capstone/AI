@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from llm.extract import SEVERITY_BY_KTAS, ExtractResult, ktas_level
+from llm.extract import ExtractResult, severity_of
 from schema import CallResult, CallStatus, EmergencyType, Patient, Severity
 
 # server EmergencyCategory 이름
@@ -41,7 +41,7 @@ def extract_response(r: ExtractResult) -> dict[str, Any]:
     """POST /extract 응답 (server ExtractResponse)."""
     p = r.patient
     return {
-        "ktasLevel": p.ktas or ktas_level(p),
+        "ktasLevel": p.ktas,            # 대원이 말한 값만, 없으면 null → 앱에서 대원이 고른다 (12/15 피드백)
         "category": CATEGORY.get(p.emergency_type or "", "OTHER"),
         "warnings": r.warnings,
         "items": {_camel(k): v for k, v in p.to_dict().items()},
@@ -66,7 +66,7 @@ def patient_from_script(script: dict[str, Any]) -> Patient:
     ktas = ktas if type(ktas) is int else None     # 목록이 오면 dict 조회가 TypeError, true는 1로 읽힘
     # KTAS 3~5는 경증, 값이 없거나 이상하면 낮춰 잡지 않도록 중증
     p.ktas = ktas if ktas in (1, 2, 3, 4, 5) else None
-    p.severity = SEVERITY_BY_KTAS.get(ktas, Severity.MILD.value if p.ktas else Severity.SEVERE.value)
+    p.severity = severity_of(p.ktas)
     p.emergency_type = next((t for t, c in CATEGORY.items() if c == script.get("category")), None)
     return p
 
@@ -76,4 +76,5 @@ def callback_body(call_id: int, r: CallResult) -> Optional[dict[str, Any]]:
     result = CallStatus(r.status).name
     if result not in CALLBACK_RESULTS:
         return None
-    return {"callId": call_id, "result": result, "transcript": r.transcript, "recordingUrl": None}
+    return {"callId": call_id, "result": result, "transcript": r.transcript, "recordingUrl": None,
+            "acceptor": r.acceptor, "spokenScript": r.spoken_script}   # 12/15 판단 기록용 (TOSS 20-1)

@@ -32,6 +32,8 @@ _HALLUCINATION = re.compile(r"다음\s*영상|영상\s*에서\s*만나|시청\s*
 _ASK_AGAIN = re.compile(r"(?:네|예|뭐라고요|뭐라구요|여보세요|네\s*뭐라고요|죄송한데요|다시\s*(?:한\s*번\s*)?말씀해\s*주세요)\s*\?+[\s.]*|"
                         r".*다시\s*(?:한\s*번\s*)?(?:말씀|얘기)해\s*주(?:세요|시겠어요)\??[\s.]*")
 
+_NOT_A_NAME = re.compile(r"(?:(?:네|예|넵|아|음|알겠습니다|알겠어요|감사합니다|잠시만요|잠깐만요)[\s.,!~]*)+")
+
 _outbox: "queue.Queue[dict]" = queue.Queue()
 
 
@@ -125,6 +127,7 @@ class VoicePipeline:
                 # shortcut: 취소 사유를 server가 안 보내 "다른 병원 확정" 문구 하나로 알림, 직접 전화 사유가 필요하면 cancel 본문에 reason 추가
                 self.channel.dial(d.incident_id, c.hospital, CANCEL_OPENING)
             c.status = CallStatus.CANCELLED.value   # 이후 tick·늦은 응답은 ACTIVE가 아니라 무시된다
+            c.asking_acceptor = False
             return True
 
     # ----- 응답 -----
@@ -170,6 +173,11 @@ class VoicePipeline:
             if d is None:            # 없는 통화: 세션이 예외를 받고 끊는다 (못 알아들음 None 과 구분)
                 raise LookupError(f"모르는 통화 {incident_id}")
             c = d._get(hospital_id)
+            if c.asking_acceptor:
+                # 성함·직책은 들은 그대로 기록하되, "네·알겠습니다"만 있으면 이름이 아니니 다시 묻는다 (기록이 분쟁 근거)
+                if _NOT_A_NAME.fullmatch(text.strip()) and not guess:
+                    return None
+                return d.on_response(hospital_id, text, time.time())
             if c.status == CallStatus.CONFIRMING.value:
                 understood = classify_confirm(text).confidence > 0      # 네 / 아니요 / 잠시만
             else:

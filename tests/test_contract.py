@@ -17,6 +17,7 @@ os.environ["ALLOWED_PHONES"] = "sim:"
 import pipeline  # noqa: E402
 from contract import extract_response, patient_from_script  # noqa: E402
 from llm.extract import extract  # noqa: E402
+from llm.script import ACCEPTOR_QUESTION, CONFIRM_QUESTION  # noqa: E402
 
 # server ExtractResponse / CallResultCallback 필드 (Backend ai/dto/*.java)
 EXTRACT_KEYS = {"ktasLevel", "category", "warnings", "items", "missing"}
@@ -27,7 +28,7 @@ class TestExtractResponse(unittest.TestCase):
     def test_shape_and_values(self):
         r = extract_response(extract("70대 남자 의식 없고 CPR 5분째, 혈압 구십에 육십", use_llm=False))
         self.assertTrue(EXTRACT_KEYS <= r.keys())
-        self.assertEqual((r["ktasLevel"], r["category"]), (1, "CARDIAC_ARREST"))
+        self.assertEqual((r["ktasLevel"], r["category"]), (None, "CARDIAC_ARREST"))   # KTAS는 대원이 고른다
         self.assertEqual(r["items"]["cprInProgress"], True)
         self.assertEqual(r["items"]["bloodPressure"], "90/60")
         self.assertNotIn("blood_pressure", r["items"])
@@ -38,40 +39,32 @@ class TestExtractResponse(unittest.TestCase):
         for text in ["", "환자 있음", "교통사고 다리 골절 출혈 심함", "가슴 통증 식은땀", "말이 어눌하고 한쪽 마비"]:
             r = extract_response(extract(text, use_llm=False))
             self.assertIn(r["category"], CATEGORIES, text)
-            self.assertIn(r["ktasLevel"], (1, 2, 3, 4, 5), text)
+            self.assertIsNone(r["ktasLevel"], text)
 
-    def test_ktas_five_levels(self):
-        # 구급대원은 KTAS를 말하지 않는다: 내용으로 1 소생 ~ 5 비응급을 정하고, 정보가 모자라면 3 아래로 낮추지 않는다
+    def test_ktas_only_when_paramedic_says_it(self):
+        # 12/15 교수님 피드백: AI가 KTAS를 매기지 않는다. 대원이 말한 값만 받아 적고, 없으면 null (앱에서 대원이 고름)
         cases = {
-            "70대 남자 의식 없고 CPR 5분째": 1,
-            "교통사고 의식 없음 혈압 70에 40": 1,
-            "65세 남자 흉통 30분째": 2,
-            "교통사고 다리 골절 출혈 심함": 2,
-            "30세 남자 열남 의식 명료 혈압 130에 80 맥박 120": 3,
-            "환자 있음": 3,
-            # 아래는 사용자가 준 공식 표의 대표 증상
-            "50대 남자 무호흡": 1,
-            "뇌출혈 의심 두통 구토": 2,
-            "20대 호흡곤란 의식 명료 혈압 120에 80 맥박 80 산소포화도 93": 3,   # 호흡곤란(90 이상)
-            "60세 여자 출혈을 동반한 설사, 의식 명료, 혈압 120에 80": 3,
-            "30세 남자 장염, 38.5도 발열, 의식 명료, 혈압 120에 80": 4,
-            "40세 여자 요로감염 복통, 의식 명료, 혈압 120에 80": 4,
-            "25세 남자 감기 증상, 의식 명료, 혈압 120에 80": 5,
-            "30세 남자 손가락 열상, 의식 명료, 혈압 120에 80": 5,
-            # 정보가 모자라거나 부정이면 낮추지 않는다
-            "25세 남자 감기 증상, 의식 명료": 3,                               # 혈압 모름
-            "감기 아니고 기침, 의식 명료, 혈압 120에 80": 4,
+            "70대 남자 의식 없고 CPR 5분째": None,           # 심정지라도 AI가 1로 정하지 않는다
+            "25세 남자 감기 증상, 의식 명료, 혈압 120에 80": None,
+            "KTAS 2, 65세 남자 흉통": 2,
+            "케이타스 1단계 심정지": 1,
+            "케이 타스 삼 단계 복통": 3,
+            "ktas 5 손가락 열상": 5,
+            "KTAS 7 오타": None,
+            "KTAS 25": None,                                 # 두 자리 수를 2로 읽지 않는다
+            "K-TAS 2 흉통": 2,
+            "이 환자 의식 명료": None,                       # "이"만으로 2로 읽지 않는다
         }
         for text, level in cases.items():
             r = extract_response(extract(text, use_llm=False))
             self.assertEqual(r["ktasLevel"], level, text)
-            self.assertEqual(r["items"]["severity"], {1: "최중증", 2: "중증"}.get(level, "경증"), text)
+            # 대본 첫마디 중증도: KTAS가 없으면 낮춰 잡지 않도록 중증
+            self.assertEqual(r["items"]["severity"], {1: "최중증", None: "중증", 2: "중증"}.get(level, "경증"), text)
 
-    def test_ktas_updates_on_follow_up(self):
-        # 되묻기 답으로 활력징후가 나빠지면 등급도 올라간다
-        first = extract("40세 남자 어지러움, 의식 명료, 혈압 120에 80, 맥박 80, 산소포화도 98", use_llm=False).patient
-        self.assertEqual(first.ktas, 4)
-        self.assertEqual(extract("혈압 70에 40", base=first, use_llm=False).patient.ktas, 1)
+    def test_spoken_ktas_kept_on_follow_up(self):
+        first = extract("KTAS 3, 40세 남자 어지러움", use_llm=False).patient
+        self.assertEqual(extract("혈압 70에 40", base=first, use_llm=False).patient.ktas, 3)   # AI가 올리지 않는다
+        self.assertEqual(extract("KTAS 1로 바꿉니다", base=first, use_llm=False).patient.ktas, 1)
 
 
 class TestLoadAudio(unittest.TestCase):
@@ -153,11 +146,29 @@ class TestCallFlow(unittest.TestCase):
         self.assertEqual((inbox[0]["type"], inbox[0]["incident_id"]), ("call", "call-12"))
         self.assertEqual(self.sent, [])                     # 발신 중은 server가 먼저 정한 상태라 안 보냄
         self.pipe.respond_call(12, "수용 가능합니다")
+        script = inbox[0]["script"]
+        base = {"recordingUrl": None, "acceptor": None, "spokenScript": script}   # 읽어 준 대본을 매번 함께 (판단 기록)
         self.assertEqual(self.sent, [{"callId": 12, "result": "CONFIRMING",   # 앱에 "수락 확인 중"
-                                      "transcript": "수용 가능합니다", "recordingUrl": None}])
+                                      "transcript": "수용 가능합니다", **base}])
         self.pipe.respond_call(12, "네")
-        self.assertEqual(self.sent[1], {"callId": 12, "result": "ACCEPTED",
-                                        "transcript": "수용 가능합니다 / 네", "recordingUrl": None})
+        self.assertEqual(self.sent[1], {"callId": 12, "result": "ACCEPTED",   # 수락은 바로 알린다
+                                        "transcript": "수용 가능합니다 / 네", **base})
+        # 12/15 피드백: 확정 뒤 수락자 성함·직책을 묻고, 들은 그대로 한 번 더 알린다
+        self.assertEqual([m["script"] for m in self.pipe.channel.pop("sim:1") if m["type"] == "call"], [CONFIRM_QUESTION, ACCEPTOR_QUESTION])
+        self.pipe.respond_call(12, "응급의학과 김철수 간호사입니다")
+        self.assertEqual(self.sent[2], {"callId": 12, "result": "ACCEPTED",
+                                        "transcript": "수용 가능합니다 / 네 / 응급의학과 김철수 간호사입니다",
+                                        **base, "acceptor": "응급의학과 김철수 간호사입니다"})
+        self.pipe.respond_call(12, "또 말함")                  # 한 번만 받는다
+        self.assertEqual(len(self.sent), 3)
+
+    def test_cancel_while_asking_acceptor(self):
+        self.start()
+        self.pipe.respond_call(12, "수용 가능합니다")
+        self.pipe.respond_call(12, "네")
+        self.pipe.cancel_call(12)                            # 다른 병원 선택
+        self.pipe.respond_call(12, "김철수 간호사")
+        self.assertEqual(len(self.sent), 2)                  # 취소 뒤 대답은 보내지 않는다
 
     def test_response_audio_uses_same_logic(self):
         # 간호사 음성 대답: 인식한 글자로 글자 대답과 같은 처리 (STT는 가짜로)

@@ -23,7 +23,7 @@ import logging
 import numpy as np
 import soundfile as sf
 
-from llm.script import CANCEL_OPENING, CONFIRM_QUESTION
+from llm.script import ACCEPTOR_QUESTION, CANCEL_OPENING, CONFIRM_QUESTION
 from schema import CallResult, CallStatus, Hospital
 from tts import get_tts
 
@@ -34,13 +34,14 @@ END_SILENCE_SEC = 0.6
 PRE_ROLL_SEC = 0.3      # 이만큼 조용하면 대답 끝 (12/14 사용자 결정: 0.8 → 0.6)
 SPEECH_LEVEL = 300         # 말소리로 볼 평균 진폭 (PCM16). 12/14 휴대폰 1통으로 맞춤, 소음 많은 병원은 재조정
 CLOSING = {
-    CallStatus.ACCEPTED.value: "수용 확정되었습니다. 구급대가 곧 연락드리겠습니다. 감사합니다.",
+    CallStatus.ACCEPTED.value: "감사합니다. 구급대가 곧 연락드리겠습니다.",   # 확정 안내는 ACCEPTOR_QUESTION 에서 이미 함
     CallStatus.DOCTOR_CHECKING.value: "알겠습니다. 확인되시면 말씀해 주세요.",
 }
 CLOSING_OTHER = "알겠습니다. 감사합니다."
 CALLBACK_SUFFIX = "#취소안내"  # 취소 안내 전용 통화 키 (병원 id 에 붙여 원래 통화와 구분)
 REASK = "잘 못 들었습니다. 다시 한 번 말씀해 주세요."
 REASK_CONFIRM = "잘 못 들었습니다. 네, 아니요로 다시 말씀해 주세요."
+REASK_ACCEPTOR = "잘 못 들었습니다. 성함과 직책을 다시 말씀해 주세요."
 MAX_REASK = 2              # 못 알아들었을 때 다시 묻는 횟수 (기침·잡음에 계속 묻지 않게)
 
 
@@ -97,6 +98,7 @@ class _CallSession:
         self.guard_task: Optional[asyncio.Task] = None
         self.run_task: Optional[asyncio.Task] = None
         self.reasked = 0              # 단계(첫 대답 / 확정 질문)마다 따로 센다
+        self.acceptor_wait = False     # 수락 확정 뒤 "성함과 직책" 질문을 보냈고 그 대답을 기다리는 중
         self.last_said = ""
         self.status: Optional[str] = None
         self.listening = False        # 대본을 틀기 전 소리("여보세요", 전화 받는 "네")는 대답으로 보지 않는다
@@ -205,7 +207,7 @@ class _CallSession:
         print(f"[실제 전화 +{time.monotonic() - self.t0:.1f}초] {self.key and self.key[0]} {msg}", flush=True)
 
     async def say(self, text: str) -> None:
-        if text not in (REASK, REASK_CONFIRM):
+        if text not in (REASK, REASK_CONFIRM, REASK_ACCEPTOR):
             self.last_said = text     # 되물으면 다시 들려줄 말 (대본 / 확정 질문)
         ulaw = await asyncio.to_thread(phone_audio, text)
         self.busy_until = max(self.busy_until, time.monotonic()) + len(ulaw) / 8000 + 0.3
@@ -235,17 +237,24 @@ class _CallSession:
                 await self.say_and_hangup(CLOSING_OTHER)
                 return
             if r is None or r == "repeat":   # 못 알아들음 → 다시 묻기 / 되물음("네?") → 방금 한 말 다시
+                if self.reasked >= MAX_REASK and self.status == CallStatus.ACCEPTED.value:
+                    await self.say_and_hangup(CLOSING[self.status])   # 수락자를 끝내 못 들어도 수락은 유효: 인사하고 끊는다
+                    return
                 if self.reasked < MAX_REASK:
                     self.reasked += 1
                     if r == "repeat" and self.last_said:
                         await self.say(self.last_said)
                     else:
-                        await self.say(REASK_CONFIRM if self.status == CallStatus.CONFIRMING.value else REASK)
+                        await self.say({CallStatus.CONFIRMING.value: REASK_CONFIRM,
+                                        CallStatus.ACCEPTED.value: REASK_ACCEPTOR}.get(self.status, REASK))
                 return
             if r.status != self.status:
                 self.status, self.reasked = r.status, 0
             if r.status == CallStatus.CONFIRMING.value:
                 return               # 확정 질문은 Dispatcher 가 dial() 로 보냄
+            if r.status == CallStatus.ACCEPTED.value and self.acceptor_wait:
+                self.acceptor_wait = False
+                return               # "성함과 직책" 질문도 Dispatcher 가 dial() 로 보냄 → 다음 대답을 듣고 인사
             if r.status == CallStatus.DOCTOR_CHECKING.value:
                 await self.say(CLOSING[r.status])   # 의사 확인 동안 통화를 열어 둔다 (최대 MAX_CALL_SEC)
             elif r.status != CallStatus.CANCELLED.value:   # 취소는 Dispatcher 가 취소 안내를 보낸다
@@ -331,8 +340,12 @@ class KatChannel:
         s = self.live.get(key)
         if script == CANCEL_OPENING:          # 다른 병원 확정: 통화 중이면 안내 후 끊기, 이미 끊었으면 다시 걸어 안내
             self._run(self._cancel(key, _digits(hospital.phone)))
-        elif s:                               # 통화 중 추가 말 (확정 질문)
+        elif s:                               # 통화 중 추가 말 (확정 질문, 수락자 질문)
+            if script == ACCEPTOR_QUESTION:
+                s.acceptor_wait = True
             self._run(s.say(script))
+        elif script == ACCEPTOR_QUESTION:     # 이미 끊긴 통화: 새로 걸지 않고, Dispatcher 가 기다리지 않게 알린다
+            raise RuntimeError("통화가 끊겨 수락자를 묻지 못함")
         elif key not in self.dialed and script != CONFIRM_QUESTION:   # 끊긴 통화에 확정 질문으로 새로 걸지 않는다
             self.dialed.add(key)
             self._run(self._place(key, _digits(hospital.phone), script))
