@@ -31,6 +31,7 @@ logging.getLogger("koreaaitel").setLevel(logging.INFO)   # SDK 발신·연결 �
 logging.basicConfig(format="%(asctime)s %(name)s %(message)s")
 MAX_CALL_SEC = 90          # 한 통화 최대 길이 (체험판 발신 10분 보호)
 END_SILENCE_SEC = 0.6
+ACCEPTOR_SILENCE_SEC = 1.2   # 성함·직책은 "이름은 ○○이고 … 간호사"처럼 중간에 쉰다 (12/15 시험: 직책이 잘림)
 PRE_ROLL_SEC = 0.3      # 이만큼 조용하면 대답 끝 (12/14 사용자 결정: 0.8 → 0.6)
 SPEECH_LEVEL = 300         # 말소리로 볼 평균 진폭 (PCM16). 12/14 휴대폰 1통으로 맞춤, 소음 많은 병원은 재조정
 CLOSING = {
@@ -198,7 +199,8 @@ class _CallSession:
             self.buf += self.pre
         if self.speaking:
             self.buf += pcm
-            if self.silence >= 8000 * END_SILENCE_SEC:
+            end = ACCEPTOR_SILENCE_SEC if self.status == CallStatus.ACCEPTED.value else END_SILENCE_SEC
+            if self.silence >= 8000 * end:
                 utter, self.buf, self.speaking, self.silence = bytes(self.buf), bytearray(), False, 0
                 asyncio.create_task(self._on_utterance(utter))
 
