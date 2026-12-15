@@ -89,8 +89,8 @@ def build_script(p: Patient, eta_min: Optional[float] = None) -> str:
     # CPR 경과에서 거꾸로 계산한 시각은 "심폐소생술 N분째"와 같은 정보라 말하지 않는다 (12/14 사용자 결정, 문자 요약에는 남김)
     if p.onset_time and not p.extra.get("onset_estimated_from_cpr"):
         lines.append(f"발생 시각은 {_speak_time(p.onset_time)}입니다.")
-    if eta_min is not None:
-        lines.append(f"도착까지 약 {round(eta_min)}분 예상됩니다.")
+    if eta_min is not None and 0 <= eta_min <= 600:   # 잘못된 값(음수·몇 시간)은 말하지 않는다
+        lines.append(f"병원 도착까지 약 {max(1, round(eta_min))}분 걸립니다.")
     lines.append("수용 가능하신지 말씀해 주세요.")
     return " ".join(x for x in lines if x)
 

@@ -92,7 +92,8 @@ class VoicePipeline:
         return d
 
     # ----- server 형식: 병원 1곳 = callId 1개. 묶음·확대·선택은 server가 한다 -----
-    def start_call(self, call_id: int, phone: str, patient: Patient, decision_url: Optional[str] = None) -> Dispatcher:
+    def start_call(self, call_id: int, phone: str, patient: Patient, decision_url: Optional[str] = None,
+                   eta_min: Optional[float] = None) -> Dispatcher:
         """이미 있는 callId면 다시 걸지 않는다(server 재시도 대비). 허용 안 된 번호는 PermissionError."""
         def notify(_incident_id: str, r: CallResult) -> None:
             body = callback_body(call_id, r)
@@ -103,7 +104,7 @@ class VoicePipeline:
             if call_id in self.calls:
                 return self.calls[call_id]
             # 병원 식별자 = 전화번호: 시뮬레이션 폰은 /sim/inbox/{번호}를 받는다
-            d = Dispatcher(f"call-{call_id}", patient, [Hospital(phone, phone, phone)], self.channel, on_event=notify)
+            d = Dispatcher(f"call-{call_id}", patient, [Hospital(phone, phone, phone, eta_min)], self.channel, on_event=notify)
             d.start(time.time())
             self.calls[call_id] = d
         # 12/15 피드백 3순위: 전화와 함께 링크 문자 (누르면 환자 요약·위험도·수락/거절, 누른 사람 기록은 Backend)

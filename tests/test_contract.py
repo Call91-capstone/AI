@@ -140,6 +140,15 @@ class TestCallFlow(unittest.TestCase):
     def start(self, call_id=12, phone="sim:1"):
         return self.pipe.start_call(call_id, phone, patient_from_script({"ktasLevel": 1, "age": 70}))
 
+    def test_eta_in_script(self):
+        # 12/15: 병원에 "도착까지 약 N분"을 알린다 (Backend가 병원별 etaMin을 보냄)
+        self.pipe.start_call(13, "sim:1", patient_from_script({"ktasLevel": 1, "age": 70}), eta_min=7.6)
+        self.assertIn("병원 도착까지 약 8분 걸립니다.", self.pipe.channel.pop("sim:1")[0]["script"])
+        self.pipe.start_call(14, "sim:2", patient_from_script({"ktasLevel": 1, "age": 70}), eta_min=-3)   # 잘못된 값
+        self.assertNotIn("도착까지", self.pipe.channel.pop("sim:2")[0]["script"])
+        self.pipe.start_call(15, "sim:3", patient_from_script({"ktasLevel": 1, "age": 70}))               # 안 보내면 생략
+        self.assertNotIn("도착까지", self.pipe.channel.pop("sim:3")[0]["script"])
+
     def test_accept_callback(self):
         self.start()
         inbox = self.pipe.channel.pop("sim:1")

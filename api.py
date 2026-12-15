@@ -71,6 +71,7 @@ class CallRequest(BaseModel):
     callId: int
     hospitalPhone: str
     script: dict[str, Any] = {}
+    etaMin: Optional[float] = None            # 12/15: 이 병원까지 도착 예상 분 → 대본 "도착까지 약 N분" (Backend hospital_call.eta_min)
     decisionUrl: Optional[str] = None         # 12/15 피드백 3순위: 병원이 눌러 수락·거절하는 링크 (Backend가 만들면 문자로 보냄)
 
 
@@ -121,7 +122,8 @@ async def _read_audio(request: Request) -> bytes:
 @app.post("/call")
 def call_for_server(body: CallRequest):
     try:
-        pipe.start_call(body.callId, body.hospitalPhone, patient_from_script(body.script), body.decisionUrl)
+        pipe.start_call(body.callId, body.hospitalPhone, patient_from_script(body.script), body.decisionUrl,
+                        eta_min=body.etaMin)
     except PermissionError as e:
         raise HTTPException(400, str(e))
     return {"callId": body.callId}
