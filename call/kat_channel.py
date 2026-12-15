@@ -15,7 +15,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from functools import lru_cache
+import re
+from collections import OrderedDict
+from concurrent.futures import Future
 from typing import Callable, Optional
 
 import logging
@@ -24,7 +26,7 @@ import numpy as np
 import soundfile as sf
 
 from call.dispatcher import RING_TIMEOUT_SEC
-from llm.script import ACCEPTOR_QUESTION, CANCEL_OPENING, CONFIRM_QUESTION
+from llm.script import ACCEPTOR_QUESTION, CANCEL_OPENING, CONFIRM_QUESTION, OPENING
 from schema import CallResult, CallStatus, Hospital
 from tts import get_tts
 
@@ -67,20 +69,49 @@ def _trim(pcm: np.ndarray, sr: int) -> np.ndarray:
     return pcm[max(0, loud[0] - pad):loud[-1] + pad]
 
 
-@lru_cache(maxsize=64)
+def sentences(text: str) -> list[str]:
+    """말할 단위. 대본을 문장으로 나눠 첫 문장이 준비되는 대로 말하기 시작한다 (12/15: 33.7초 대본 합성에 약 11초)."""
+    return [s for s in re.split(r"(?<=[.?!])\s+", text.strip()) if s]
+
+
+_audio_cache: "OrderedDict[str, Future]" = OrderedDict()
+_audio_lock = threading.Lock()
+
+
 def phone_audio(text: str) -> bytes:
-    """텍스트 → 8kHz μ-law (전화망 형식)."""
+    """문장 → 8kHz μ-law (전화망 형식). 같은 문장을 동시에 부르면 합성은 한 번만 (미리 합성과 재생이 겹칠 때)."""
+    with _audio_lock:
+        fut = _audio_cache.get(text)
+        mine = fut is None
+        if mine:
+            fut = _audio_cache[text] = Future()
+            while len(_audio_cache) > 256:
+                _audio_cache.popitem(last=False)
+        else:
+            _audio_cache.move_to_end(text)
+    if mine:
+        try:
+            fut.set_result(_synthesize(text))
+        except BaseException as e:   # 어떤 실패든 기다리는 쪽이 영원히 멈추지 않게 알린다
+            with _audio_lock:
+                if _audio_cache.get(text) is fut:
+                    del _audio_cache[text]   # 실패는 저장하지 않는다: 다음에 다시 합성
+            fut.set_exception(e)
+            raise
+    return fut.result()
+
+
+phone_audio.cache_clear = lambda: _audio_cache.clear()   # 테스트용
+
+
+def _synthesize(text: str) -> bytes:
     from koreaaitel.agent._audio import pcm16_to_ulaw, resample_pcm16
 
     tts = get_tts()
     if tts.media_type == "audio/wav":
-        tail = next((t for t in FAST_TAILS if text.endswith(t) and text != t), None)
-        parts = [(text[: -len(tail)].strip(), None), (tail, FAST_SPEED)] if tail else [(text, None)]
-        pcms = []
-        for part, speed in parts:
-            pcm, sr = sf.read(io.BytesIO(tts.synthesize(part, speed)), dtype="int16")
-            pcms.append(_trim(pcm[:, 0] if pcm.ndim > 1 else pcm, sr))
-        pcm = np.concatenate(pcms)   # _trim 이 남긴 앞뒤 0.1초씩 → 사이 0.2초 쉼
+        # 12/15 사용자 요청: "네, 아니요로 답해 주세요"는 빠르게 ("확정할까요?"는 다른 문장이라 또박또박)
+        pcm, sr = sf.read(io.BytesIO(tts.synthesize(text, FAST_SPEED if text in FAST_TAILS else None)), dtype="int16")
+        pcm = _trim(pcm[:, 0] if pcm.ndim > 1 else pcm, sr)   # 앞뒤 0.1초씩 남김 → 문장 사이 0.2초 쉼
         return pcm16_to_ulaw(resample_pcm16(pcm.tobytes(), from_rate=sr, to_rate=8000))
     # shortcut: TTS_BACKEND=text 면 맥 기본 음성(say)으로 대신 읽는다. 맥 전용, H100 에서는 TTS_BACKEND=melo
     with tempfile.TemporaryDirectory() as d:
@@ -93,10 +124,11 @@ def phone_audio(text: str) -> bytes:
 def warm_up() -> None:
     """고정 문장을 미리 합성해 둔다 (MeloTTS 첫 합성은 모델 준비로 수십 초)."""
     t0, failed = time.monotonic(), 0
-    for text in (CONFIRM_QUESTION, ACCEPTOR_QUESTION, CANCEL_OPENING, REASK, REASK_CONFIRM, REASK_ACCEPTOR,
+    for text in (OPENING, CONFIRM_QUESTION, ACCEPTOR_QUESTION, CANCEL_OPENING, REASK, REASK_CONFIRM, REASK_ACCEPTOR,
                  CLOSING_OTHER, *CLOSING.values()):
         try:
-            phone_audio(text)
+            for part in sentences(text):
+                phone_audio(part)
         except Exception as e:   # 하나 실패해도 나머지는 준비 (그 문장은 통화 때 다시 합성)
             failed += 1
             print(f"[TTS 준비] 실패 {type(e).__name__}: {text[:15]}", flush=True)
@@ -123,6 +155,7 @@ class _CallSession:
         self.ch = channel
         self.key: Optional[tuple[str, str]] = None
         self.call = None
+        self.play_end = 0.0          # 보낸 음성이 다 나가는 시각
         self.busy_until = 0.0        # 우리 음성이 나가는 동안 들어온 소리는 무시 (스피커 메아리 방지)
         self.buf = bytearray()
         self.pre = bytearray()        # 말 시작 직전 0.3초: "네"의 약한 첫소리가 잘리지 않게
@@ -190,9 +223,6 @@ class _CallSession:
                 # 발신 뒤 40초 무응답 제한을 넘어 "수용 가능합니다"가 무응답 처리됨). 대본이 끝나면 아래에서 다시 센다
                 # 붙잡는 시간은 (통화 최대 90초 - 무응답 40초): 도중에 끊겨도 받은 뒤 90초면 무응답으로 정리된다
                 await asyncio.to_thread(self.ch.on_answered, *self.key, MAX_CALL_SEC - RING_TIMEOUT_SEC)
-            prep = self.ch.prepared.pop(self.key, None)
-            if prep:                  # 미리 합성이 덜 끝났으면 그것을 기다린다 (실패해도 say 가 다시 합성)
-                await asyncio.wait({prep})
             if callback:              # 취소 안내 전용 통화: 말하고 끊기, 대답은 듣지 않는다
                 self._log("취소 안내 재생")
                 await self.say_and_hangup(script)
@@ -254,10 +284,18 @@ class _CallSession:
     async def say(self, text: str) -> None:
         if text not in (REASK, REASK_CONFIRM, REASK_ACCEPTOR):
             self.last_said = text     # 되물으면 다시 들려줄 말 (대본 / 확정 질문)
-        ulaw = await asyncio.to_thread(phone_audio, text)
-        self.busy_until = max(self.busy_until, time.monotonic()) + len(ulaw) / 8000 + 0.3
-        await self.call.send_audio(ulaw)
-        self._log(f"말함 {len(ulaw) / 8000:.1f}초: {text[:20]}")
+        total = 0.0
+        # 말하는 중(다음 문장 합성 대기 포함)에는 들어온 소리를 대답으로 받지 않는다. 다 보낸 뒤 실제 재생 끝 + 0.3초로
+        self.busy_until = float("inf")
+        try:
+            for part in sentences(text):   # 다음 문장은 앞 문장이 나가는 동안 합성 (합성이 말보다 약 3배 빠름)
+                ulaw = await asyncio.to_thread(phone_audio, part)
+                self.play_end = max(self.play_end, time.monotonic()) + len(ulaw) / 8000
+                await self.call.send_audio(ulaw)   # SDK 는 큐에 넣고 바로 돌아온다 → play_end 로 재생 끝을 계산
+                total += len(ulaw) / 8000
+        finally:                       # 도중에 실패해도 다시 듣는다
+            self.busy_until = max(self.play_end, time.monotonic()) + 0.3
+        self._log(f"말함 {total:.1f}초: {text[:20]}")
 
     async def say_and_hangup(self, text: str) -> None:
         if self.closing:             # 결과 안내와 취소 안내가 겹쳐도 한 번만
@@ -318,7 +356,7 @@ class KatChannel:
     def __init__(self, on_audio: Callable[[str, str, bytes], Optional[CallResult]],
                  on_answered: Callable[..., None]):
         self.on_audio, self.on_answered = on_audio, on_answered
-        self.prepared: dict[tuple[str, str], asyncio.Task] = {}   # 통화 키 → 대본 미리 합성
+        self.prefetching: set[asyncio.Task] = set()   # 미리 합성 태스크 (참조를 잡아 둬야 중간에 사라지지 않음)
         self.placed: dict[str, tuple[tuple[str, str], str]] = {}   # KAT callId → (통화 키, 대본)
         self.outgoing: dict[tuple[str, str], object] = {}          # 통화 키 → 받기 전 CallSession
         self.live: dict[tuple[str, str], _CallSession] = {}        # 통화 키 → 연결된 세션
@@ -336,16 +374,20 @@ class KatChannel:
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
         fut.add_done_callback(lambda f: f.exception() and print(f"[실제 전화 오류] {f.exception()!r}"))
 
-    async def _place(self, key: tuple[str, str], phone: str, script: str) -> None:
-        # 대본 합성(맥 CPU 약 3초)을 울리는 동안 미리 해 둔다: 12/15 받고 4초 뒤에 대본이 나옴
-        prep = self.prepared[key] = asyncio.create_task(asyncio.to_thread(phone_audio, script))
+    @staticmethod
+    def _prefetch(script: str) -> None:
+        for part in sentences(script):
+            try:
+                phone_audio(part)
+            except Exception:    # 실패한 문장은 재생 때 say 가 다시 합성. 나머지 문장은 계속 준비
+                continue
 
-        def forget(t: asyncio.Task) -> None:
-            if not t.cancelled():
-                t.exception()     # 실패는 대본 재생 때 say 가 다시 합성하며 처리 (여기서는 경고 로그만 막음)
-            # 안 받거나 취소돼 _open 이 꺼내 가지 않은 것: 통화 최대 길이 뒤에 지운다
-            self.loop.call_later(MAX_CALL_SEC + 30, lambda: self.prepared.get(key) is prep and self.prepared.pop(key))
-        prep.add_done_callback(forget)
+    async def _place(self, key: tuple[str, str], phone: str, script: str) -> None:
+        # 대본을 울리는 동안 문장별로 미리 합성해 둔다 (12/15: 받고 4초 뒤에 대본이 나옴). 받으면 say 가
+        # 같은 문장을 부르고, 진행 중이면 그 합성을 기다린다 → 받자마자 첫 문장부터 나간다
+        task = asyncio.create_task(asyncio.to_thread(self._prefetch, script))
+        self.prefetching.add(task)
+        task.add_done_callback(self.prefetching.discard)
         async with self.connecting:
             if self.agent is None:
                 from koreaaitel.agent import KATAgent  # 지연 import: KAT 를 안 쓰면 SDK 설치 불필요

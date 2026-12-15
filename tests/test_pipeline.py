@@ -314,12 +314,14 @@ class TestDispatcher(unittest.TestCase):
         kat_channel.phone_audio.cache_clear()
         self.addCleanup(kat_channel.phone_audio.cache_clear)
         with mock.patch.object(kat_channel, "get_tts", return_value=FakeTTS()):
-            out = kat_channel.phone_audio(CONFIRM_QUESTION)
+            parts = kat_channel.sentences(CONFIRM_QUESTION)
+            self.assertEqual(parts, ["확정할까요?", "네, 아니요로 답해 주세요."])   # 문장마다 따로 합성·재생
+            for part in parts:
+                self.assertEqual(len(kat_channel.phone_audio(part)), 8000)        # μ-law 1바이트/샘플
             self.assertEqual(speeds, [("확정할까요?", None), ("네, 아니요로 답해 주세요.", kat_channel.FAST_SPEED)])
-            self.assertEqual(len(out), 2 * 8000)                    # 두 조각을 이어 붙임 (μ-law 1바이트/샘플)
-            speeds.clear()
-            kat_channel.phone_audio("네, 아니요로 답해 주세요.")     # 안내만 있으면 나누지 않음
-            self.assertEqual(speeds, [("네, 아니요로 답해 주세요.", None)])
+            kat_channel.phone_audio("확정할까요?")                                  # 두 번째는 캐시
+            self.assertEqual(len(speeds), 2)
+            self.assertEqual(kat_channel.sentences("체온 38.5도. 혈압 90/60입니다."), ["체온 38.5도.", "혈압 90/60입니다."])
 
     @unittest.skipUnless(importlib.util.find_spec("soundfile"), "soundfile 없음 (음성 패키지 미설치 환경)")
     def test_real_sms_only_when_switched_on(self):
