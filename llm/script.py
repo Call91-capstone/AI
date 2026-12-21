@@ -13,6 +13,10 @@ from typing import Optional
 from schema import Patient
 
 OPENING = "119 구급대 응급환자 수용 문의입니다."
+# 12/14 실제 전화 시험: 4.9초 → 3.0초로 줄임 (사용자 결정)
+CONFIRM_QUESTION = "확정할까요? 네, 아니요로 답해 주세요."
+# 12/15 교수님 피드백 1순위: 수락의 책임 주체를 남긴다 (확정 뒤 한 번만 묻고, 대답이 없어도 수락은 유효)
+ACCEPTOR_QUESTION = "수용 확정되었습니다. 기록을 위해 수락하시는 분 성함과 직책을 말씀해 주세요."
 CANCEL_OPENING = "119 구급대입니다. 앞서 문의드린 환자는 다른 병원으로 이송이 확정되어 수용 문의를 취소합니다. 감사합니다."
 
 _CONS_SPEECH = {"무반응": "의식 없음", "통증반응": "통증에만 반응", "언어반응": "부르면 반응", "명료": "의식 명료"}
@@ -27,7 +31,7 @@ def _age_sex(p: Patient) -> str:
 
 
 def _headline(p: Patient) -> str:
-    parts = [f"{p.severity or ''} {p.emergency_type or ''} 환자".strip()]
+    parts = [" ".join(x for x in (p.severity, p.emergency_type, "환자") if x)]
     parts.append(_age_sex(p))
     if p.cpr:
         parts.append(f"현재 심폐소생술 {p.cpr_minutes}분째" if p.cpr_minutes else "심폐소생술 중")
@@ -82,10 +86,11 @@ def _extras(p: Patient) -> Optional[str]:
 
 def build_script(p: Patient, eta_min: Optional[float] = None) -> str:
     lines = [OPENING, _headline(p), _vitals(p), _history(p), _extras(p)]
-    if p.onset_time:
+    # CPR 경과에서 거꾸로 계산한 시각은 "심폐소생술 N분째"와 같은 정보라 말하지 않는다 (12/14 사용자 결정, 문자 요약에는 남김)
+    if p.onset_time and not p.extra.get("onset_estimated_from_cpr"):
         lines.append(f"발생 시각은 {_speak_time(p.onset_time)}입니다.")
-    if eta_min is not None:
-        lines.append(f"도착까지 약 {round(eta_min)}분 예상됩니다.")
+    if eta_min is not None and 0 <= eta_min <= 600:   # 잘못된 값(음수·몇 시간)은 말하지 않는다
+        lines.append(f"병원 도착까지 약 {max(1, round(eta_min))}분 걸립니다.")
     lines.append("수용 가능하신지 말씀해 주세요.")
     return " ".join(x for x in lines if x)
 
@@ -93,6 +98,11 @@ def build_script(p: Patient, eta_min: Optional[float] = None) -> str:
 def build_sms(p: Patient) -> str:
     """통화 후 병원에 보낼 환자 요약 문자."""
     return "[119 수용문의] " + " ".join(x for x in [_headline(p), _vitals(p), _history(p), _extras(p)] if x)
+
+
+def build_link_sms(p: Patient, url: str) -> str:
+    """전화와 함께 보내는 문자 (12/15 피드백 3순위). 수락·거절은 링크 화면에서 누른 사람 이름과 함께 기록된다."""
+    return f"[119 구급대 수용 문의] {_headline(p).rstrip('.')} 환자 요약 확인·수락/거절: {url}"
 
 
 def _speak_time(iso: str) -> str:

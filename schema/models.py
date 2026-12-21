@@ -31,6 +31,7 @@ class CallStatus(str, Enum):
     ACCEPTED = "수락"
     REJECTED = "거절"
     DOCTOR_CHECKING = "의사 확인 중"
+    CONFIRMING = "수락 확인 중"   # 수락 같은 말 → "네/아니요"로 다시 묻는 중 (server에 CONFIRMING으로 알림, 확정은 ACCEPTED)
     NO_ANSWER = "무응답"
     CANCELLED = "취소"
     DIRECT = "직접 전화"     # 구급대원이 직접 통화 → AI 발신 중단
@@ -48,11 +49,15 @@ class Patient:
     blood_pressure: Optional[str] = None      # "90/60"
     pulse: Optional[int] = None
     spo2: Optional[int] = None
+    respiratory_rate: Optional[int] = None    # 호흡수 (회/분) — NEWS2 위험도 색용 (12/15 피드백 2순위)
+    temperature: Optional[float] = None       # 체온 (도)
+    oxygen: Optional[bool] = None             # 산소 투여 중 여부 (NEWS2)
     chief_complaint: Optional[str] = None
     medications: list[str] = field(default_factory=list)
     surgery_history: list[str] = field(default_factory=list)
     emergency_type: Optional[str] = None      # EmergencyType 값
-    severity: Optional[str] = None            # Severity 값
+    severity: Optional[str] = None            # Severity 값 (KTAS에서 정함)
+    ktas: Optional[int] = None                # KTAS 1 소생 ~ 5 비응급 (구급대원이 말하거나 앱에서 고른 값만. AI는 매기지 않음, 12/15)
     onset_time: Optional[str] = None          # ISO8601 또는 "30분 전" 같은 원문
     # 상황별 추가 항목 (CLAUDE.md 6절)
     extra: dict[str, Any] = field(default_factory=dict)
@@ -73,6 +78,8 @@ class CallResult:
     reject_reason: Optional[str] = None
     transcript: Optional[str] = None          # 간호사 응답 원문 (분쟁 시 근거)
     elapsed_sec: Optional[float] = None
+    acceptor: Optional[str] = None            # 수락한 사람이 말한 성함·직책 (들은 그대로)
+    spoken_script: Optional[str] = None       # 그 병원에 실제로 읽어 준 대본 (판단 기록)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

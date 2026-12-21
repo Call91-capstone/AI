@@ -18,6 +18,7 @@ from collections import defaultdict
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from config import load_env  # noqa: E402
 from llm.classify import classify  # noqa: E402
 
 DATA = os.path.join(ROOT, "tests", "data", "classify_cases.jsonl")
@@ -78,7 +79,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", action="store_true")
     args = ap.parse_args()
-    if not args.llm:
+    if args.llm:
+        load_env()
+    else:
         os.environ.pop("LLM_BASE_URL", None)
     md = report(evaluate(use_llm=args.llm))
     print(md)
