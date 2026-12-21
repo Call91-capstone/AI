@@ -7,3 +7,6 @@ models/
 *.wav
 *.mp3
 !tests/fixtures/*.wav
+*.m4a
+tests/audio/
+.DS_Store
